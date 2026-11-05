@@ -8,7 +8,6 @@ data/
 downloads/
 
 config.toml
-.env
 
 .dockerignore
 .gitignore

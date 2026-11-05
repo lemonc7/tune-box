@@ -1,5 +1,5 @@
 services:
-  tune-go:
+  tune-box:
     image: lemonc7/tune-box:latest
     container_name: tune-box
     restart: unless-stopped

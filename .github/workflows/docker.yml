@@ -1,8 +1,10 @@
-name: Docker image
+name: Build and push Docker image
 
 on:
   workflow_dispatch:
   push:
+    branches:
+      - main
     tags:
       - "v*"
 
@@ -11,13 +13,19 @@ permissions:
 
 jobs:
   build:
-    name: Build amd64 image
+    name: Build and push amd64 image
     runs-on: ubuntu-latest
 
     steps:
       - uses: actions/checkout@v6
 
       - uses: docker/setup-buildx-action@v4
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Prepare image metadata
         id: metadata
@@ -28,9 +36,8 @@ jobs:
             version="dev-${GITHUB_SHA::7}"
           fi
           echo "version=${version}" >> "${GITHUB_OUTPUT}"
-          echo "archive=tune-box-${version}-amd64.tar" >> "${GITHUB_OUTPUT}"
 
-      - name: Build image
+      - name: Build and push image
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -38,13 +45,7 @@ jobs:
           tags: |
             lemonc7/tune-box:${{ steps.metadata.outputs.version }}
             lemonc7/tune-box:latest
-          outputs: type=docker,dest=${{ runner.temp }}/${{ steps.metadata.outputs.archive }}
+          push: true
           cache-from: type=gha,scope=tune-box-amd64
           cache-to: type=gha,mode=max,scope=tune-box-amd64
           provenance: false
-
-      - name: Upload image
-        uses: actions/upload-artifact@v7
-        with:
-          path: ${{ runner.temp }}/${{ steps.metadata.outputs.archive }}
-          archive: false

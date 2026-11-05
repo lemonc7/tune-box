@@ -1,6 +1,9 @@
 /target
 /.workbuddy
 /.vscode
-.env
 tune.db
 config.toml
+!/.cargo/config.toml
+
+/data/
+/downloads/

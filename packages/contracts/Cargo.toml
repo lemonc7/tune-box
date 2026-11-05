@@ -1,8 +1,0 @@
-[package]
-name = "tune-box-contracts"
-edition.workspace = true
-version.workspace = true
-
-[dependencies]
-serde.workspace = true
-garde.workspace = true

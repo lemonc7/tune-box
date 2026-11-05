@@ -1,31 +1,38 @@
-[workspace]
-resolver = "2"
-members = ["packages/app", "packages/backend", "packages/contracts"]
-
-
-[workspace.package]
+[package]
+name = "tune-box"
 version = "0.6.4"
 edition = "2024"
+rust-version = "1.99"
 
-[workspace.dependencies]
-dioxus = { version = "0.7", features = ["fullstack", "router"] }
-dioxus-icons = { version = "0.1.0", default-features = false }
-
+[dependencies]
 async-trait = "0.1"
-
+axum = "0.8"
 futures-util = "0.3"
-
+garde = { version = "0.23", features = ["derive", "url"] }
+lofty = "0.25"
+moka = { version = "0.12", features = ["future"] }
 reqwest = { version = "0.13", default-features = false, features = [
   "rustls",
   "json",
   "stream",
 ] }
-
+rmcp = { version = "3", features = [
+  "server",
+  "transport-streamable-http-server",
+] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sqlx = { version = "0.9", default-features = false, features = [
+  "runtime-tokio",
+  "sqlite-bundled",
+  "macros",
+  "migrate",
+  "time",
+  "json",
+] }
+subtle = "2"
 thiserror = "2"
-toml = "1"
-
+time = "0.3"
 tokio = { version = "1", features = [
   "rt-multi-thread",
   "macros",
@@ -37,16 +44,16 @@ tokio = { version = "1", features = [
   "net",
 ] }
 tokio-util = { version = "0.7", features = ["rt"] }
-
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", default-features = false, features = [
-  "ansi",
-  "chrono",
-  "env-filter",
-  "fmt",
+toml = "1"
+topcoat = { version = "=0.11.0", default-features = false, features = [
+  "asset",
+  "discover",
+  "runtime",
+  "serve",
+  "tailwind",
+  "tower",
+  "ui",
 ] }
-subtle = "2"
-
 tower = { version = "0.5", features = ["limit", "util"] }
 tower-http = { version = "0.6", features = [
   "catch-panic",
@@ -54,26 +61,16 @@ tower-http = { version = "0.6", features = [
   "timeout",
   "trace",
 ] }
-
-lofty = "0.25"
-
-time = "0.3"
-
-sqlx = { version = "0.9", default-features = false, features = [
-  "runtime-tokio",
-  "sqlite-bundled",
-  "macros",
-  "migrate",
-  "time",
-  "json",
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = [
+  "ansi",
+  "chrono",
+  "env-filter",
+  "fmt",
 ] }
-
-garde = { version = "0.23", features = ["derive", "url"] }
 url = "2"
 
-rmcp = { version = "3", features = [
-  "server",
-  "transport-streamable-http-server",
+[build-dependencies]
+topcoat = { version = "=0.11.0", default-features = false, features = [
+  "tailwind",
 ] }
-moka = { version = "0.12", features = ["future"] }
-gloo-timers = { version = "0.3", features = ["futures"] }
