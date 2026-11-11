@@ -1,7 +1,7 @@
 use crate::{
     api_error::ApiError,
     app::{
-        components::{artists, cover_image},
+        components::{action_button, artists, cover_image},
         manager, service,
     },
     music::Track,
@@ -9,7 +9,6 @@ use crate::{
     ui::{
         button::{ButtonSize, ButtonVariant, button},
         icons::{AppIcon, app_icon},
-        spinner::spinner,
     },
 };
 use topcoat::{
@@ -22,6 +21,8 @@ use topcoat::{
 pub(super) async fn track_item(cx: &Cx, track: Track) -> Result<impl View> {
     let message = signal(cx, String::new);
     let downloading = signal(cx, || false);
+    let operation_id = format!("track-{}-{}", track.provider, track.id);
+    let failed_message = message.clone();
     let artists = artists(&track.artists);
     let details = [artists.clone(), track.album.clone(), track.date.clone()]
         .into_iter()
@@ -55,8 +56,14 @@ pub(super) async fn track_item(cx: &Cx, track: Track) -> Result<impl View> {
     );
 
     Ok(view! {
-        <article
-            id=(format!("track-{}-{}", track.provider, track.id))
+        <tune-operation
+            id=(operation_id.clone())
+            role="article"
+            :aria-busy=$(if downloading.get() { "true" } else { "false" })
+            @tune-operation-timeout=$(|_event: Event| {
+                downloading.set(false);
+                message.set("请求超时，请重试".to_owned());
+            })
             class="flex flex-col gap-4 py-4 sm:flex-row sm:items-center"
         >
             cover_image(source: cover, placeholder: AppIcon::Music)
@@ -73,64 +80,44 @@ pub(super) async fn track_item(cx: &Cx, track: Track) -> Result<impl View> {
                         size: ButtonSize::Sm,
                         attrs: attributes! {
                             type="button"
-                            @click=$(|_event: Event| {
-                                raw!(
-                                    r#"(() => {
-                                    globalThis.__tunePlayer = {
-                                        source: ${play_source},
-                                        name: ${play_name},
-                                        artists: ${play_artists},
-                                        cover: ${play_cover},
-                                    };
-                                    document.body.dispatchEvent(
-                                        new CustomEvent("tune-play", { bubbles: true }),
-                                    );
-                                })();"#,
-                                    (),
-                                )
-                            })
+                            data-play-source=(play_source)
+                            data-play-name=(play_name)
+                            data-play-artists=(play_artists)
+                            data-play-cover=(play_cover)
                         },
                         app_icon(name: AppIcon::Play, size: 14)
                         "试听"
                     )
-                    button(
+                    action_button(
+                        busy: downloading.clone(),
+                        label: "下载".to_owned(),
+                        pending_label: "处理中…".to_owned(),
+                        icon: AppIcon::Download,
                         size: ButtonSize::Sm,
                         attrs: attributes! {
                             type="button"
-                            :disabled=$(downloading.get())
-                            @click=$(async |_e: Event| {
+                            @click=$(|_e: Event| {
                                 downloading.set(true);
-                                let response = create_download(download_request).await;
-                                message.set(response);
-                                downloading.set(false);
+                                let _action = async || {
+                                    message.set(create_download(download_request).await);
+                                };
+                                let _failed = || failed_message.set(
+                                        "添加下载失败，请重试".to_owned(),
+                                    );
+                                let _settled = || downloading.set(false);
+                                raw!(
+                                    r#"document.getElementById(${operation_id}).run(${_action}, ${_failed}, ${_settled});"#,
+                                    (),
+                                )
                             })
-                        },
-                        <span
-                            :class=$(if downloading.get() {
-                                "inline-flex"
-                            } else {
-                                "hidden"
-                            })
-                        >
-                            spinner(size: 14, label: "正在添加下载")
-                        </span>
-                        <span
-                            :class=$(if downloading.get() {
-                                "hidden"
-                            } else {
-                                "inline-flex"
-                            })
-                        >
-                            app_icon(name: AppIcon::Download, size: 14)
-                        </span>
-                        $(if downloading.get() { "处理中…" } else { "下载" })
+                        }
                     )
                 </div>
                 <p class="mt-3 text-xs text-muted-foreground" role="status">
                     $(message.get())
                 </p>
             </div>
-        </article>
+        </tune-operation>
     })
 }
 

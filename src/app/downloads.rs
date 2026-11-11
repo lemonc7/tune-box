@@ -19,6 +19,7 @@ use tokio::sync::broadcast::error::RecvError;
 use topcoat::{
     Result,
     context::Cx,
+    metadata::Metadata,
     router::{href, page, query_params},
     runtime::{Event, Signal, connected, link_attrs, prefetch_mode, procedure, signal},
     view::{View, attributes, component, emit, live, view},
@@ -29,29 +30,13 @@ struct DownloadPageQuery {
     category: Option<DownloadCategory>,
 }
 
-#[page]
+#[page(with(Metadata::new().title("下载 · Tune Box")))]
 pub(crate) async fn downloads(cx: &Cx) -> Result<impl View> {
     let query = query_params::<DownloadPageQuery>(cx)?;
     let category = query.category.unwrap_or(DownloadCategory::Active);
     let visible_pages = signal(cx, || 1usize);
     let revision = signal(cx, || 0usize);
 
-    Ok(view! {
-        downloads_content(
-            category: category,
-            visible_pages: visible_pages,
-            revision: revision
-        )
-    })
-}
-
-#[component]
-async fn downloads_content(
-    cx: &Cx,
-    category: DownloadCategory,
-    visible_pages: Signal<usize>,
-    revision: Signal<usize>,
-) -> Result<impl View> {
     let busy = signal(cx, || false);
     let message = signal(cx, String::new);
     let category_value = match category {
@@ -243,6 +228,7 @@ async fn download_list(
 
 #[component]
 async fn download_list_content(
+    cx: &Cx,
     result: std::result::Result<DownloadPage, String>,
     category: DownloadCategory,
     visible_items: usize,

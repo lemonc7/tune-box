@@ -25,14 +25,14 @@ use topcoat::{
     Result,
     context::Cx,
     runtime::{Event, Signal, connected, signal},
-    view::{View, ViewExt, attributes, component, element_id, emit, live, view},
+    view::{Attributes, View, attributes, component, element_id, emit, live, view},
 };
 #[component]
 pub(super) async fn download_item(cx: &Cx, download: Download) -> Result<impl View> {
     let action_message = signal(cx, String::new);
     let id = download.id;
     let status = download.status;
-    let (status_label, status_variant) = status_presentation(status);
+    let (status_label, status_variant, status_class) = status_presentation(status);
     let artists = artists(&download.metadata.artists);
     let details = [
         download.metadata.album.clone(),
@@ -63,7 +63,7 @@ pub(super) async fn download_item(cx: &Cx, download: Download) -> Result<impl Vi
                         </h2>
                         badge(
                             variant: status_variant,
-                            attrs: attributes! { class="shrink-0 rounded-full" },
+                            attrs: attributes! { class=(format!("shrink-0 rounded-full {status_class}")) },
                             (status_label)
                         )
                     </div>
@@ -165,6 +165,7 @@ async fn download_progress_region(
 
 #[component]
 async fn download_progress_content(
+    cx: &Cx,
     downloaded_bytes: i64,
     total_bytes: Option<i64>,
     completed: bool,
@@ -200,9 +201,19 @@ async fn download_action_menu(
 ) -> Result<impl View> {
     let menu_id = element_id(cx);
     let pending = signal(cx, || false);
+    let operation_id = format!("download-{download_id}-operation");
+    let confirmations = actions.clone();
 
     Ok(view! {
-        <div class="shrink-0">
+        <tune-operation
+            id=(operation_id)
+            class="shrink-0"
+            :aria-busy=$(if pending.get() { "true" } else { "false" })
+            @tune-operation-timeout=$(|_event: Event| {
+                pending.set(false);
+                message.set("请求超时，请重试".to_owned());
+            })
+        >
             dropdown_menu(
                 dropdown_menu_trigger(
                     target: &menu_id,
@@ -238,100 +249,132 @@ async fn download_action_menu(
                     }
                 )
             )
-        </div>
+            // Modal dialogs must be outside the popover that their trigger closes.
+            for action in confirmations {
+                if let Some(confirmation) = action.confirmation {
+                    download_confirmation(
+                        download_id: download_id,
+                        action_name: action.action.to_owned(),
+                        confirmation: confirmation,
+                        message: message.clone(),
+                        pending: pending.clone()
+                    )
+                }
+            }
+        </tune-operation>
     })
 }
 
 #[component]
 async fn download_action_button(
+    cx: &Cx,
     download_id: i64,
     menu_id: String,
     action: DownloadActionPresentation,
     message: Signal<String>,
     pending: Signal<bool>,
 ) -> Result<impl View> {
-    let action_name = action.action.to_owned();
-    let dialog_id = format!("download-{download_id}-{}-dialog", action.action);
+    let attrs = if action.confirmation.is_some() {
+        attributes! {
+            commandfor=(format!("download-{download_id}-{}-dialog", action.action))
+            command="show-modal"
+            class="text-destructive hover:bg-destructive/10"
+            :disabled=$(pending.get())
+        }
+    } else {
+        download_action_attrs(cx, download_id, action.action.to_owned(), message, pending)
+    };
+    Ok(view! {
+        dropdown_menu_item(
+            close: action.confirmation.is_none().then_some(menu_id.as_str()),
+            attrs: attrs,
+            (action.label)
+        )
+    })
+}
+
+fn download_action_attrs(
+    cx: &Cx,
+    download_id: i64,
+    action_name: String,
+    message: Signal<String>,
+    pending: Signal<bool>,
+) -> Attributes {
+    let operation_id = format!("download-{download_id}-operation");
+    let failed_message = message.clone();
+    attributes! {
+        :disabled=$(pending.get())
+        @click=$(|_e: Event| {
+            pending.set(true);
+            let _action = async || {
+                message.set(change_download(download_id, action_name).await);
+            };
+            let _failed = || failed_message.set("操作失败，请重试".to_owned());
+            let _settled = || pending.set(false);
+            raw!(
+                r#"document.getElementById(${operation_id}).run(${_action}, ${_failed}, ${_settled});"#,
+                (),
+            )
+        })
+    }
+}
+
+#[component]
+async fn download_confirmation(
+    cx: &Cx,
+    download_id: i64,
+    action_name: String,
+    confirmation: Confirmation,
+    message: Signal<String>,
+    pending: Signal<bool>,
+) -> Result<impl View> {
+    let dialog_id = format!("download-{download_id}-{action_name}-dialog");
     let title_id = format!("{dialog_id}-title");
     let description_id = format!("{dialog_id}-description");
-
+    let execute = download_action_attrs(cx, download_id, action_name, message, pending);
     Ok(view! {
-        if let Some(confirmation) = action.confirmation {
-            dropdown_menu_item(
-                close: Some(&menu_id),
-                attrs: attributes! {
-                    class="text-destructive hover:bg-destructive/10"
-                    :disabled=$(pending.get())
-                    @click=$(|_event: Event| {
-                        raw!(r#"document.getElementById(${dialog_id})?.showModal()"#, ())
-                    })
-                },
-                (action.label)
-            )
-            alert_dialog(
-                open: false,
-                attrs: attributes! {
-                    id=(dialog_id.clone())
-                    aria-labelledby=(title_id.clone())
-                    aria-describedby=(description_id.clone())
-                },
-                dialog_content(
-                    dialog_header(
-                        dialog_title(
-                            attrs: attributes! { id=(title_id) },
-                            (confirmation.title)
-                        )
-                        dialog_description(
-                            attrs: attributes! { id=(description_id) },
-                            (confirmation.description)
-                        )
+        alert_dialog(
+            open: false,
+            attrs: attributes! {
+                id=(dialog_id.clone())
+                aria-labelledby=(title_id.clone())
+                aria-describedby=(description_id.clone())
+            },
+            dialog_content(
+                dialog_header(
+                    dialog_title(
+                        attrs: attributes! { id=(title_id) },
+                        (confirmation.title)
                     )
-                    dialog_footer(
-                        button(
-                            variant: ButtonVariant::Outline,
-                            attrs: attributes! {
-                                type="button"
-                                commandfor=(dialog_id.clone())
-                                command="close"
-                            },
-                            "返回"
-                        )
-                        button(
-                            variant: ButtonVariant::Destructive,
-                            attrs: attributes! {
-                                type="button"
-                                commandfor=(dialog_id)
-                                command="close"
-                                :disabled=$(pending.get())
-                                @click=$(async |_e: Event| {
-                                    pending.set(true);
-                                    let response = change_download(download_id, action_name).await;
-                                    message.set(response);
-                                    pending.set(false);
-                                })
-                            },
-                            (confirmation.label)
-                        )
+                    dialog_description(
+                        attrs: attributes! { id=(description_id) },
+                        (confirmation.description)
+                    )
+                )
+                dialog_footer(
+                    button(
+                        variant: ButtonVariant::Outline,
+                        attrs: attributes! {
+                            type="button"
+                            commandfor=(dialog_id.clone())
+                            command="close"
+                        },
+                        "返回"
+                    )
+                    button(
+                        variant: ButtonVariant::Destructive,
+                        attrs: attributes! {
+                            type="button"
+                            commandfor=(dialog_id)
+                            command="close"
+                            (execute)
+                        },
+                        (confirmation.label)
                     )
                 )
             )
-        } else {
-            dropdown_menu_item(
-                close: Some(&menu_id),
-                attrs: attributes! {
-                    :disabled=$(pending.get())
-                    @click=$(async |_e: Event| {
-                        pending.set(true);
-                        let response = change_download(download_id, action_name).await;
-                        message.set(response);
-                        pending.set(false);
-                    })
-                },
-                (action.label)
-            )
-        }
-    }
-    .boxed())
+        )
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -405,16 +448,36 @@ fn download_actions(status: Status) -> Vec<DownloadActionPresentation> {
     actions
 }
 
-fn status_presentation(status: Status) -> (&'static str, BadgeVariant) {
+fn status_presentation(status: Status) -> (&'static str, BadgeVariant, &'static str) {
     match status {
-        Status::Pending => ("等待中", BadgeVariant::Secondary),
-        Status::Resolving => ("解析资源", BadgeVariant::Info),
-        Status::Downloading => ("下载中", BadgeVariant::Primary),
-        Status::Downloaded => ("等待标签", BadgeVariant::Processing),
-        Status::Tagging => ("写入标签", BadgeVariant::Processing),
-        Status::Paused => ("已暂停", BadgeVariant::Warning),
-        Status::Completed => ("已完成", BadgeVariant::Success),
-        Status::Failed => ("失败", BadgeVariant::Destructive),
-        Status::Cancelled => ("已取消", BadgeVariant::Outline),
+        Status::Pending => ("等待中", BadgeVariant::Secondary, ""),
+        Status::Resolving => (
+            "解析资源",
+            BadgeVariant::Secondary,
+            "[&]:bg-info/10 [&]:text-info",
+        ),
+        Status::Downloading => ("下载中", BadgeVariant::Primary, ""),
+        Status::Downloaded => (
+            "等待标签",
+            BadgeVariant::Secondary,
+            "[&]:bg-processing/10 [&]:text-processing",
+        ),
+        Status::Tagging => (
+            "写入标签",
+            BadgeVariant::Secondary,
+            "[&]:bg-processing/10 [&]:text-processing",
+        ),
+        Status::Paused => (
+            "已暂停",
+            BadgeVariant::Secondary,
+            "[&]:bg-warning/10 [&]:text-warning",
+        ),
+        Status::Completed => (
+            "已完成",
+            BadgeVariant::Secondary,
+            "[&]:bg-success/10 [&]:text-success",
+        ),
+        Status::Failed => ("失败", BadgeVariant::Destructive, ""),
+        Status::Cancelled => ("已取消", BadgeVariant::Outline, ""),
     }
 }

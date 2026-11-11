@@ -1,5 +1,7 @@
 use topcoat::{
     Result,
+    context::Cx,
+    runtime::Expr,
     view::{Attributes, Child, StaticClass, View, class, component, view},
 };
 
@@ -8,7 +10,7 @@ use topcoat::{
 /// Set `display` only for the open state so the native closed state remains hidden.
 const OVERLAY: StaticClass = class!(
     "fixed inset-0 z-50 size-full max-h-none max-w-none items-start",
-    "justify-center overflow-y-auto bg-zinc-950/40 p-4 text-foreground backdrop-blur-sm",
+    "justify-center overflow-y-auto bg-black/50 p-4 text-foreground",
     "open:flex",
 );
 
@@ -23,9 +25,9 @@ const FADE: StaticClass = class!(
 
 /// A panel displayed over the page.
 ///
-/// Pass a boolean to `open` for the initial SSR state. The application opens and closes
-/// the native dialog with declarative `commandfor` buttons, so no Topcoat browser runtime
-/// or imperative dialog JavaScript is required.
+/// Pass a boolean to `open` for a fixed state, or a runtime expression to control it in
+/// the browser. The overlay blocks clicks on the page behind it. Focus trapping and
+/// Escape dismissal require application scripting.
 ///
 /// Pass a `dialog_content` panel as child content. `attrs` are forwarded to the
 /// `<dialog>`, with extra classes added to its classes.
@@ -58,9 +60,10 @@ const FADE: StaticClass = class!(
 /// ```
 #[component]
 pub async fn dialog(
-    /// Whether the dialog is initially shown.
-    #[default]
-    open: bool,
+    cx: &Cx,
+    /// Whether the dialog shows.
+    #[into]
+    open: Expr<bool>,
     /// Extra attributes for the `<dialog>` element.
     #[default]
     mut attrs: Attributes,
@@ -70,7 +73,7 @@ pub async fn dialog(
 ) -> Result<impl View> {
     Ok(view! {
         <dialog
-            open=(open)
+            :open=(open)
             class=(class!(OVERLAY, FADE, attrs.remove("class")))
             (attrs)
         >
@@ -82,8 +85,8 @@ pub async fn dialog(
 /// Classes for the dialog panel. Automatic vertical margins center short panels while
 /// keeping the top of an oversized panel reachable by scrolling.
 const CONTENT: StaticClass = class!(
-    "relative my-auto flex w-full max-w-md flex-col gap-4 rounded-xl",
-    "border border-border bg-background p-6 text-foreground shadow-xl",
+    "relative my-auto flex w-full max-w-lg flex-col gap-4 rounded-xl",
+    "border border-border bg-card p-6 text-card-foreground shadow-sm",
 );
 
 /// Classes that scale and fade the panel as the dialog opens or closes.
@@ -99,6 +102,7 @@ const MOTION: StaticClass = class!(
 /// specific class such as `[&]:max-w-xl` in `attrs`, or edit the component's classes.
 #[component]
 pub async fn dialog_content(
+    cx: &Cx,
     #[default] mut attrs: Attributes,
     #[default] child: Child<'_>,
 ) -> Result<impl View> {
@@ -113,6 +117,7 @@ pub async fn dialog_content(
 /// and an optional [`dialog_description`].
 #[component]
 pub async fn dialog_header(
+    cx: &Cx,
     #[default] mut attrs: Attributes,
     #[default] child: Child<'_>,
 ) -> Result<impl View> {
@@ -126,12 +131,13 @@ pub async fn dialog_header(
 /// The heading of a [`dialog`], rendered as an `<h2>`.
 #[component]
 pub async fn dialog_title(
+    cx: &Cx,
     #[default] mut attrs: Attributes,
     #[default] child: Child<'_>,
 ) -> Result<impl View> {
     Ok(view! {
         <h2
-            class=(class!("text-base leading-none font-semibold", attrs.remove("class")))
+            class=(class!("text-lg leading-none font-semibold", attrs.remove("class")))
             (attrs)
         >
             (child)
@@ -142,6 +148,7 @@ pub async fn dialog_title(
 /// Text that explains the dialog's purpose or requested action.
 #[component]
 pub async fn dialog_description(
+    cx: &Cx,
     #[default] mut attrs: Attributes,
     #[default] child: Child<'_>,
 ) -> Result<impl View> {
@@ -159,6 +166,7 @@ pub async fn dialog_description(
 /// fit.
 #[component]
 pub async fn dialog_footer(
+    cx: &Cx,
     #[default] mut attrs: Attributes,
     #[default] child: Child<'_>,
 ) -> Result<impl View> {

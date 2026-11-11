@@ -47,29 +47,6 @@ pub(super) async fn render(cx: &Cx) -> Result<impl View> {
     let submitted = signal(cx, || query);
     let visible_pages = signal(cx, || page_query.pages.unwrap_or(1).clamp(1, MAX_PAGES));
 
-    Ok(view! {
-        cx =>
-        search_content(
-            providers: providers,
-            selected_provider: selected_provider,
-            provider: provider,
-            draft: draft,
-            submitted: submitted,
-            visible_pages: visible_pages
-        )
-    })
-}
-
-#[component]
-async fn search_content(
-    cx: &Cx,
-    providers: Vec<String>,
-    selected_provider: Option<String>,
-    provider: Signal<String>,
-    draft: Signal<String>,
-    submitted: Signal<String>,
-    visible_pages: Signal<usize>,
-) -> Result<impl View> {
     let busy = signal(cx, || false);
     let message = signal(cx, String::new);
     let revision = signal(cx, || 0usize);

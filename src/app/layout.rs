@@ -3,19 +3,14 @@ use crate::ui::icons::{AppIcon, app_icon};
 use topcoat::{
     Result,
     asset::asset,
-    context::{Cx, app_context},
+    context::{Cx, context},
     router::{Slot, StatusCode, error::NotFoundError, href},
-    runtime::{Event, link_attrs, prefetch_mode, signal},
+    runtime::{link_attrs, prefetch_mode},
     tailwind,
     view::{ViewExt, error_boundary, view},
 };
 pub(super) async fn render<'a>(cx: &'a Cx, slot: Slot<'a>) -> Result<topcoat::view::BoxView<'a>> {
-    let request_timeout_ms = app_context::<std::time::Duration>(cx).as_millis() + 5000;
-    let player_name = signal(cx, String::new);
-    let player_artists = signal(cx, String::new);
-    let player_cover = signal(cx, String::new);
-    let player_visible = signal(cx, || false);
-    let player_error = signal(cx, String::new);
+    let request_timeout_ms = context::<std::time::Duration>(cx).as_millis() + 5000;
     let search_current = href!(home).is_current(cx);
     let downloads_current = href!(downloads::downloads).is_current(cx);
     let library_current = href!(library::library).is_current(cx);
@@ -27,14 +22,11 @@ pub(super) async fn render<'a>(cx: &'a Cx, slot: Slot<'a>) -> Result<topcoat::vi
     let downloads_nav_attrs = link_attrs(cx, href!(downloads::downloads), prefetch_mode(cx));
     let library_nav_attrs = link_attrs(cx, href!(library::library), prefetch_mode(cx));
     Ok(view! {
-        cx =>
         <!DOCTYPE html>
         <html lang="zh-CN">
             <head>
-                <meta charset="utf-8">
-                <meta name="viewport" content="width=device-width, initial-scale=1">
+                topcoat::metadata::tags()
                 <meta name="color-scheme" content="light dark">
-                <title>"Tune Box"</title>
                 <link rel="icon" href=(asset!("assets/favicon.ico"))>
                 <link rel="stylesheet" href=(tailwind::stylesheet!())>
                 <script src=(asset!("assets/player.js")) defer=(true)></script>
@@ -43,32 +35,7 @@ pub(super) async fn render<'a>(cx: &'a Cx, slot: Slot<'a>) -> Result<topcoat::vi
                 <script src=(asset!("assets/pagination.js")) defer=(true)></script>
                 topcoat::runtime::script()
             </head>
-            <body
-                data-request-timeout-ms=(request_timeout_ms)
-                @tune-play=$(|_event: Event| {
-                    raw!(
-                        r#"(() => {
-                        const detail = globalThis.__tunePlayer;
-                        if (!detail) return;
-                        const source = detail.source?.v ?? detail.source;
-                        const name = detail.name?.v ?? detail.name;
-                        const artists = detail.artists?.v ?? detail.artists;
-                        const cover = detail.cover?.v ?? detail.cover;
-                        const separator = source.includes("?") ? "&" : "?";
-                        document.getElementById("player-audio").playSource(
-                            source + separator + "revision=" + Date.now(),
-                        );
-                        ${player_name}.set(cx.hydrate(name));
-                        ${player_artists}.set(cx.hydrate(artists));
-                        ${player_cover}.set(cx.hydrate(cover));
-                        ${player_error}.set(cx.hydrate(""));
-                        ${player_visible}.set(cx.hydrate(true));
-                        delete globalThis.__tunePlayer;
-                    })();"#,
-                        (),
-                    )
-                })
-            >
+            <body data-request-timeout-ms=(request_timeout_ms)>
                 <div
                     class="flex h-dvh min-h-0 flex-col overflow-hidden bg-background text-foreground"
                 >
@@ -128,11 +95,7 @@ pub(super) async fn render<'a>(cx: &'a Cx, slot: Slot<'a>) -> Result<topcoat::vi
                     </header>
                     <main
                         id="app-main"
-                        :class=$(if player_visible.get() {
-                            "mx-auto flex min-h-0 w-full max-w-7xl flex-1 flex-col overflow-hidden px-4 py-4 pb-28 sm:px-6 sm:py-5 sm:pb-28 lg:px-8"
-                        } else {
-                            "mx-auto flex min-h-0 w-full max-w-7xl flex-1 flex-col overflow-hidden px-4 py-4 sm:px-6 sm:py-5 lg:px-8"
-                        })
+                        class="mx-auto flex min-h-0 w-full max-w-7xl flex-1 flex-col overflow-hidden px-4 py-4 sm:px-6 sm:py-5 lg:px-8"
                         tabindex="-1"
                     >
                         <div class="flex min-h-0 flex-1 flex-col">
@@ -144,7 +107,6 @@ pub(super) async fn render<'a>(cx: &'a Cx, slot: Slot<'a>) -> Result<topcoat::vi
 
                                     Ok(
                                         view! {
-                                            cx =>
                                             (StatusCode::NOT_FOUND)
                                             error_page(
                                                 code: 404,
@@ -160,13 +122,7 @@ pub(super) async fn render<'a>(cx: &'a Cx, slot: Slot<'a>) -> Result<topcoat::vi
                             )
                         </div>
                     </main>
-                    player_bar(
-                        name: player_name,
-                        artists: player_artists,
-                        cover: player_cover,
-                        visible: player_visible,
-                        error: player_error
-                    )
+                    player_bar()
                 </div>
             </body>
         </html>

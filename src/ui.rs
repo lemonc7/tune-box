@@ -1,3 +1,5 @@
+//! Imported from Topcoat UI 0.12.1. Unused menu/tab helpers are omitted.
+
 pub mod alert;
 pub mod alert_dialog;
 pub mod badge;

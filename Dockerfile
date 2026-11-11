@@ -9,7 +9,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 RUN rustup target add x86_64-unknown-linux-musl
-RUN cargo install topcoat-cli --version 0.11.0 --locked
+RUN cargo install topcoat-cli --version 0.12.1 --locked
 
 ENV CC_x86_64_unknown_linux_musl=musl-gcc
 ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_LINKER=musl-gcc

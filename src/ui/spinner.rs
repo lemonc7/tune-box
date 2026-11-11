@@ -1,9 +1,9 @@
 use topcoat::{
     Result,
+    context::Cx,
+    icon::{icon, iconify::iconify_icon},
     view::{Attributes, Length, View, attributes, class, component, view},
 };
-
-use super::icons::{AppIcon, app_icon};
 
 /// An animated icon for work in progress.
 ///
@@ -22,6 +22,7 @@ use super::icons::{AppIcon, app_icon};
 /// ```
 #[component]
 pub async fn spinner(
+    cx: &Cx,
     /// The rendered width and height.
     #[into]
     #[default(Length::em(1.0))]
@@ -35,12 +36,12 @@ pub async fn spinner(
     mut attrs: Attributes,
 ) -> Result<impl View> {
     Ok(view! {
-        app_icon(
-            name: AppIcon::LoaderCircle,
+        icon(
+            data: iconify_icon!("lucide:loader-circle"),
             size: size,
+            label: label,
             attrs: attributes! {
                 class=(class!("animate-spin", attrs.remove("class")))
-                aria-label=(label)
                 (attrs)
             }
         )

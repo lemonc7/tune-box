@@ -1,6 +1,7 @@
 use topcoat::{
     Result,
-    view::{Attributes, Child, StaticClass, View, class, component, view},
+    context::Cx,
+    view::{Attributes, Child, Class, StaticClass, View, class, component, view},
 };
 
 /// The visual style of a [`badge`].
@@ -16,16 +17,8 @@ pub enum BadgeVariant {
     Secondary,
     /// A hairline-bordered badge on the page background.
     Outline,
-    /// A destructive-filled badge for errors.
+    /// A destructive-filled badge for errors and warnings.
     Destructive,
-    /// An informational status.
-    Info,
-    /// An in-progress status.
-    Processing,
-    /// A warning status.
-    Warning,
-    /// A successful status.
-    Success,
 }
 
 impl BadgeVariant {
@@ -37,12 +30,8 @@ impl BadgeVariant {
             Self::Secondary => class!("border-transparent bg-foreground/5 text-foreground"),
             Self::Outline => class!("border-border text-foreground"),
             Self::Destructive => {
-                class!("border-transparent bg-destructive/10 text-destructive")
+                class!("border-transparent bg-destructive text-destructive-foreground")
             }
-            Self::Info => class!("border-transparent bg-info/10 text-info"),
-            Self::Processing => class!("border-transparent bg-processing/10 text-processing"),
-            Self::Warning => class!("border-transparent bg-warning/10 text-warning"),
-            Self::Success => class!("border-transparent bg-success/10 text-success"),
         }
     }
 }
@@ -52,6 +41,20 @@ const BASE: StaticClass = class!(
     "inline-flex w-fit shrink-0 items-center justify-center gap-1 rounded-md",
     "border px-2 py-0.5 text-xs font-medium whitespace-nowrap",
 );
+
+/// Builds the full class list for a badge of the given `variant`.
+///
+/// Use it to give badge styling to another element, such as a link:
+///
+/// ```ignore
+/// view! {
+///     <a href="/releases/v2" class=(badge_variants(BadgeVariant::Outline))>"v2.0"</a>
+/// }
+/// ```
+#[must_use]
+pub fn badge_variants(variant: BadgeVariant) -> Class<(StaticClass, StaticClass)> {
+    class!(BASE, variant.classes())
+}
 
 /// A small label for a status or count.
 ///
@@ -66,12 +69,13 @@ const BASE: StaticClass = class!(
 /// ```
 #[component]
 pub async fn badge(
+    cx: &Cx,
     #[default] variant: BadgeVariant,
     #[default] mut attrs: Attributes,
     #[default] child: Child<'_>,
 ) -> Result<impl View> {
     Ok(view! {
-        <span class=(class!(BASE, variant.classes(), attrs.remove("class"))) (attrs)>
+        <span class=(class!(badge_variants(variant), attrs.remove("class"))) (attrs)>
             (child)
         </span>
     })

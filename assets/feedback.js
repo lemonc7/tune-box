@@ -42,6 +42,9 @@ customElements.define("tune-operation", class extends HTMLElement {
     return Math.max(0, 250 - (performance.now() - (this.busySince ?? -Infinity)));
   }
   async run(action, failed, settled) {
+    // Disable bindings may suppress a button's native close command during its click.
+    this.querySelector("dialog[open]")?.close();
+    this.querySelector("[popover]:popover-open")?.hidePopover();
     try { await action(); }
     catch { failed(); }
     finally {
@@ -57,7 +60,7 @@ customElements.define("tune-operation", class extends HTMLElement {
     if (after !== "true") return;
     // A failed shard transport has no result markup to acknowledge completion.
     this.timeout = setTimeout(() => {
-      this.dispatchEvent(new CustomEvent("tune-operation-timeout", { bubbles: true }));
+      this.dispatchEvent(new CustomEvent("tune-operation-timeout"));
     }, Number(document.body.dataset.requestTimeoutMs) || 35000);
   }
   disconnectedCallback() { clearTimeout(this.timeout); }

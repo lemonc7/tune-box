@@ -23,7 +23,7 @@ pub(crate) fn artists(values: &[String]) -> String {
 }
 
 #[component]
-pub(crate) async fn empty_state(title: String, description: String) -> Result<impl View> {
+pub(crate) async fn empty_state(cx: &Cx, title: String, description: String) -> Result<impl View> {
     Ok(view! {
         <div
             class="flex min-h-40 w-full min-w-0 flex-col items-center justify-center gap-4 rounded-xl border border-dashed border-border p-6 text-center"
@@ -46,7 +46,7 @@ pub(crate) async fn empty_state(title: String, description: String) -> Result<im
 }
 
 #[component]
-pub(crate) async fn error_card(title: String, description: String) -> Result<impl View> {
+pub(crate) async fn error_card(cx: &Cx, title: String, description: String) -> Result<impl View> {
     Ok(view! {
         alert(
             variant: AlertVariant::Destructive,
@@ -107,7 +107,7 @@ pub(super) async fn error_page(
 }
 
 #[component]
-pub(crate) async fn end_of_list() -> Result<impl View> {
+pub(crate) async fn end_of_list(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         <p class="py-5 text-center text-xs text-muted-foreground">"已经到底了"</p>
     })
@@ -116,6 +116,7 @@ pub(crate) async fn end_of_list() -> Result<impl View> {
 /// Shared appearance only; event handlers and state belong to the page.
 #[component]
 pub(crate) async fn action_button(
+    cx: &Cx,
     busy: topcoat::runtime::Signal<bool>,
     label: String,
     pending_label: String,
@@ -161,13 +162,18 @@ pub(crate) async fn action_button(
                     app_icon(name: icon, size: 16)
                 </span>
             </span>
-            <span data-action-label="true">(label)</span>
+            <span data-action-label="true">
+                $(if busy.get() { pending_label.clone() } else { label.clone() })
+            </span>
         )
     })
 }
 
 #[component]
-pub(crate) async fn action_status(message: topcoat::runtime::Signal<String>) -> Result<impl View> {
+pub(crate) async fn action_status(
+    cx: &Cx,
+    message: topcoat::runtime::Signal<String>,
+) -> Result<impl View> {
     Ok(view! {
         <p
             class="mt-2 text-xs text-destructive"
@@ -182,7 +188,11 @@ pub(crate) async fn action_status(message: topcoat::runtime::Signal<String>) -> 
 }
 
 #[component]
-pub(crate) async fn cover_image(source: String, placeholder: AppIcon) -> Result<impl View> {
+pub(crate) async fn cover_image(
+    cx: &Cx,
+    source: String,
+    placeholder: AppIcon,
+) -> Result<impl View> {
     Ok(view! {
         if source.is_empty() {
             <div

@@ -1,5 +1,6 @@
 use topcoat::{
     Result,
+    context::Cx,
     view::{Attributes, Child, Class, StaticClass, View, class, component, view},
 };
 
@@ -20,8 +21,6 @@ pub enum ButtonVariant {
     Ghost,
     /// A destructive-filled button for actions such as deleting data.
     Destructive,
-    /// A hairline destructive action for compact delete controls.
-    DestructiveOutline,
 }
 
 impl ButtonVariant {
@@ -33,26 +32,22 @@ impl ButtonVariant {
         match self {
             Self::Primary => class!(
                 "border-transparent bg-primary text-primary-foreground shadow-xs",
-                "hover:bg-primary/80 active:bg-primary/70",
+                "hover:bg-primary/90 active:bg-primary/80",
             ),
             Self::Secondary => class!(
                 "border-transparent bg-foreground/5 text-foreground shadow-xs",
                 "hover:bg-foreground/10 active:bg-foreground/15",
             ),
             Self::Outline => class!(
-                "border-border bg-background text-foreground hover:bg-muted",
-                "active:bg-muted/80",
+                "border-border text-foreground hover:bg-foreground/5",
+                "active:bg-foreground/10",
             ),
-            Self::Ghost => {
-                class!("border-transparent text-foreground hover:bg-muted active:bg-muted/80",)
-            }
+            Self::Ghost => class!(
+                "border-transparent text-foreground hover:bg-foreground/5 active:bg-foreground/10",
+            ),
             Self::Destructive => class!(
                 "border-transparent bg-destructive text-destructive-foreground shadow-xs",
                 "hover:bg-destructive/90 active:bg-destructive/80",
-            ),
-            Self::DestructiveOutline => class!(
-                "border-destructive/30 bg-background text-destructive",
-                "hover:bg-destructive/10 active:bg-destructive/15",
             ),
         }
     }
@@ -80,9 +75,9 @@ impl ButtonSize {
     fn classes(self) -> StaticClass {
         match self {
             Self::Sm => class!("h-8 gap-1.5 rounded-md px-3"),
-            Self::Md => class!("h-9 gap-2 rounded-md px-4"),
-            Self::Lg => class!("h-10 gap-2 rounded-md px-4"),
-            Self::Icon => class!("size-9 rounded-md"),
+            Self::Md => class!("h-9 gap-2 rounded-lg px-4"),
+            Self::Lg => class!("h-10 gap-2 rounded-lg px-5"),
+            Self::Icon => class!("size-9 rounded-lg"),
         }
     }
 }
@@ -92,8 +87,8 @@ impl ButtonSize {
 const BASE: StaticClass = class!(
     "inline-flex shrink-0 items-center justify-center border",
     "text-sm font-medium whitespace-nowrap transition-colors outline-none select-none",
-    "focus-visible:ring-2 focus-visible:ring-ring/50",
-    "disabled:pointer-events-none disabled:opacity-50",
+    "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
+    "focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-50",
 );
 
 /// Builds the full class list for a button of the given `variant` and `size`.
@@ -133,6 +128,7 @@ pub fn button_variants(
 /// ```
 #[component]
 pub async fn button(
+    cx: &Cx,
     #[default] variant: ButtonVariant,
     #[default] size: ButtonSize,
     #[default] mut attrs: Attributes,

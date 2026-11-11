@@ -1,6 +1,7 @@
 use crate::ui::button::{ButtonSize, ButtonVariant, button};
 use topcoat::{
     Result,
+    context::Cx,
     runtime::{Event, Signal},
     view::{View, attributes, component, view},
 };
@@ -15,13 +16,12 @@ pub(super) fn visible_items(pages: usize) -> usize {
 }
 
 #[component]
-pub(super) async fn more_trigger(visible_pages: Signal<usize>) -> Result<impl View> {
+pub(super) async fn more_trigger(cx: &Cx, visible_pages: Signal<usize>) -> Result<impl View> {
     let page = visible_pages.get_untracked();
     Ok(view! {
-        <div
+        <tune-pagination
             class="flex items-center justify-center border-t border-border py-4"
-            data-infinite-trigger="true"
-            data-infinite-page=(page)
+            data-page=(page)
         >
             button(
                 variant: ButtonVariant::Ghost,
@@ -33,6 +33,6 @@ pub(super) async fn more_trigger(visible_pages: Signal<usize>) -> Result<impl Vi
                 },
                 "加载更多"
             )
-        </div>
+        </tune-pagination>
     })
 }

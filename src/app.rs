@@ -11,52 +11,52 @@ use std::sync::Arc;
 use topcoat::{
     Result,
     asset::{AssetBundle, RouterBuilderAssetExt},
-    context::{Cx, app_context},
-    router::{Router, RouterBuilderDiscoverExt, Slot, layout, module_router, page},
-    runtime::RouterBuilderRuntimeExt,
+    context::{Cx, context},
+    metadata::Metadata,
+    router::{RouterBuilder, RouterBuilderDiscoverExt, Slot, layout, module_router, page},
+    runtime::RuntimeLayer,
     view::View,
 };
-pub(crate) fn router(
+pub(crate) fn router_builder(
     service: Arc<Service>,
     manager: ManagerHandle,
     download_events: DownloadEvents,
     request_timeout: std::time::Duration,
     shutdown: tokio_util::sync::CancellationToken,
-) -> Router {
+) -> RouterBuilder {
     module_router!()
         .discover()
-        .app_context(service)
-        .app_context(manager)
-        .app_context(download_events)
-        .app_context(request_timeout)
-        .app_context(shutdown)
+        .with(service)
+        .with(manager)
+        .with(download_events)
+        .with(request_timeout)
+        .with(shutdown)
         .assets(AssetBundle::load().expect("加载 Topcoat 资源包失败"))
-        .runtime()
-        .build()
+        .layer(RuntimeLayer::new())
 }
 
 pub(crate) fn service(cx: &Cx) -> &Service {
-    app_context::<Arc<Service>>(cx).as_ref()
+    context::<Arc<Service>>(cx).as_ref()
 }
 
 pub(crate) fn manager(cx: &Cx) -> &ManagerHandle {
-    app_context::<ManagerHandle>(cx)
+    context::<ManagerHandle>(cx)
 }
 
 pub(crate) fn download_events(cx: &Cx) -> &DownloadEvents {
-    app_context::<DownloadEvents>(cx)
+    context::<DownloadEvents>(cx)
 }
 
 pub(crate) fn shutdown(cx: &Cx) -> &tokio_util::sync::CancellationToken {
-    app_context::<tokio_util::sync::CancellationToken>(cx)
+    context::<tokio_util::sync::CancellationToken>(cx)
 }
 
-#[layout]
+#[layout(with(Metadata::new().title("Tune Box")))]
 async fn app_layout(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
     layout::render(cx, slot).await
 }
 
-#[page]
+#[page(with(Metadata::new().title("搜索 · Tune Box")))]
 async fn home(cx: &Cx) -> Result<impl View> {
     search::render(cx).await
 }

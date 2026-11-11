@@ -21,6 +21,7 @@ use song::song_item;
 use topcoat::{
     Result,
     context::Cx,
+    metadata::Metadata,
     router::{href, page, query_params},
     runtime::{Event, Signal, procedure, shard, signal},
     view::{View, attributes, component, view},
@@ -32,7 +33,7 @@ struct LibraryPageQuery {
     query: Option<String>,
 }
 
-#[page]
+#[page(with(Metadata::new().title("曲库 · Tune Box")))]
 pub(crate) async fn library(cx: &Cx) -> Result<impl View> {
     let page_query = query_params::<LibraryPageQuery>(cx)?;
     let query = page_query
@@ -46,35 +47,6 @@ pub(crate) async fn library(cx: &Cx) -> Result<impl View> {
     let revision = signal(cx, || 0usize);
     let visible_pages = signal(cx, || 1usize);
 
-    Ok(view! {
-        library_content(
-            draft: draft,
-            filter: filter,
-            revision: revision,
-            visible_pages: visible_pages
-        )
-    })
-}
-
-pub(crate) async fn load_library_snapshot(
-    service: &Service,
-    query: &str,
-    before_id: Option<i64>,
-    limit: i64,
-) -> std::result::Result<LibrarySnapshot, ServiceError> {
-    let page = service.list_songs(query, before_id, limit).await?;
-    let count = service.count_songs().await?;
-    Ok(LibrarySnapshot { page, count })
-}
-
-#[component]
-async fn library_content(
-    cx: &Cx,
-    draft: Signal<String>,
-    filter: Signal<String>,
-    revision: Signal<usize>,
-    visible_pages: Signal<usize>,
-) -> Result<impl View> {
     let message = signal(cx, String::new);
     let syncing = signal(cx, || false);
     let busy = signal(cx, || false);
@@ -242,6 +214,17 @@ async fn library_content(
             </div>
         </tune-operation>
     })
+}
+
+pub(crate) async fn load_library_snapshot(
+    service: &Service,
+    query: &str,
+    before_id: Option<i64>,
+    limit: i64,
+) -> std::result::Result<LibrarySnapshot, ServiceError> {
+    let page = service.list_songs(query, before_id, limit).await?;
+    let count = service.count_songs().await?;
+    Ok(LibrarySnapshot { page, count })
 }
 
 #[shard]

@@ -1,5 +1,6 @@
 use topcoat::{
     Result,
+    context::Cx,
     view::{Attributes, Child, StaticClass, View, class, component, view},
 };
 
@@ -27,7 +28,6 @@ use super::floating::{FloatingAlign, FloatingAnchor, FloatingSide, floating_vari
 ///             align: FloatingAlign::Start,
 ///             dropdown_menu_item(close: Some(&menu), "Rename")
 ///             dropdown_menu_item(close: Some(&menu), "Duplicate")
-///             dropdown_menu_separator()
 ///             dropdown_menu_item(
 ///                 close: Some(&menu),
 ///                 attrs: attributes! { class="text-destructive" },
@@ -39,6 +39,7 @@ use super::floating::{FloatingAlign, FloatingAnchor, FloatingSide, floating_vari
 /// ```
 #[component]
 pub async fn dropdown_menu(
+    cx: &Cx,
     #[default] mut attrs: Attributes,
     #[default] child: Child<'_>,
 ) -> Result<impl View> {
@@ -79,6 +80,7 @@ pub async fn dropdown_menu(
 /// ```
 #[component]
 pub async fn dropdown_menu_trigger(
+    cx: &Cx,
     /// The menu ID this button controls.
     target: &str,
     /// Attributes to add to the button.
@@ -102,8 +104,8 @@ pub async fn dropdown_menu_trigger(
 
 /// Classes for floating menu panels with their own background, border, and text color.
 const PANEL: StaticClass = class!(
-    "w-36 rounded-md border border-border bg-background p-1",
-    "text-foreground shadow-lg outline-none",
+    "min-w-40 rounded-lg border border-border bg-popover p-1",
+    "text-popover-foreground shadow-sm outline-none",
 );
 
 /// The floating panel of a [`dropdown_menu`], holding the menu's items.
@@ -113,6 +115,7 @@ const PANEL: StaticClass = class!(
 /// positions if there is not enough room in the window.
 #[component]
 pub async fn dropdown_menu_content(
+    cx: &Cx,
     /// The menu ID to pass to the trigger's `target`.
     id: &str,
     /// Where the menu opens relative to the button.
@@ -146,7 +149,7 @@ pub async fn dropdown_menu_content(
 
 /// Classes for a menu item and its interaction states.
 const ITEM: StaticClass = class!(
-    "flex w-full items-center gap-2 rounded-sm px-2.5 py-2 text-left text-sm",
+    "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm",
     "whitespace-nowrap outline-none hover:bg-foreground/5 focus-visible:bg-foreground/5",
     "active:bg-foreground/10 disabled:pointer-events-none disabled:opacity-50",
     "[&_svg]:size-4 [&_svg]:shrink-0",
@@ -159,6 +162,7 @@ const ITEM: StaticClass = class!(
 /// `type="submit"` through `attrs`, the button submits its form and ignores `close`.
 #[component]
 pub async fn dropdown_menu_item(
+    cx: &Cx,
     /// The menu ID to close when this button is clicked.
     #[default]
     close: Option<&str>,
@@ -179,152 +183,5 @@ pub async fn dropdown_menu_item(
         >
             (child)
         </button>
-    })
-}
-
-/// A nested menu that opens from a row in the parent menu.
-///
-/// Add a [`dropdown_menu_sub_trigger`] and a [`dropdown_menu_sub_content`] as children.
-/// Give the trigger's `target` and the content's `id` the same value. The parent menu
-/// stays open when the submenu opens. Closing the parent closes the submenu too.
-///
-/// `attrs` adds attributes and classes to the wrapper `<div>`. The wrapper takes up no
-/// space in the layout.
-///
-/// ```ignore
-/// view! {
-///     let menu = element_id(cx);
-///     let move_to = element_id(cx);
-///     dropdown_menu_content(
-///         id: &menu,
-///         dropdown_menu_item(close: Some(&menu), "Back")
-///         dropdown_menu_sub(
-///             dropdown_menu_sub_trigger(target: &move_to, "Move to")
-///             dropdown_menu_sub_content(
-///                 id: &move_to,
-///                 dropdown_menu_item(close: Some(&menu), "Inbox")
-///                 dropdown_menu_item(close: Some(&menu), "Archive")
-///             )
-///         )
-///     )
-/// }
-/// ```
-#[component]
-pub async fn dropdown_menu_sub(
-    #[default] mut attrs: Attributes,
-    #[default] child: Child<'_>,
-) -> Result<impl View> {
-    Ok(view! {
-        <div
-            class=(class!("group/dropdown-menu-sub contents", attrs.remove("class")))
-            (attrs)
-        >
-            (child)
-        </div>
-    })
-}
-
-/// The row that opens or closes a submenu.
-///
-/// Set `target` to the [`dropdown_menu_sub_content`]'s `id` and put the label in the
-/// children. The row includes a chevron and stays highlighted while the submenu is
-/// open. `attrs` adds attributes and classes to the row's `<button>`.
-#[component]
-pub async fn dropdown_menu_sub_trigger(
-    /// The submenu ID this button controls.
-    target: &str,
-    /// Attributes to add to the button.
-    #[default]
-    mut attrs: Attributes,
-    /// Content shown inside the row.
-    #[default]
-    child: Child<'_>,
-) -> Result<impl View> {
-    Ok(view! {
-        <button
-            type="button"
-            popovertarget=(target)
-            class=(class!(
-                ITEM,
-                "group-has-[:popover-open]/dropdown-menu-sub:bg-foreground/5",
-                attrs.remove("class"),
-            ))
-            (attrs)
-        >
-            (child)
-            <svg
-                class="ml-auto size-4 shrink-0"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-            >
-                <path d="m9 18 6-6-6-6"></path>
-            </svg>
-        </button>
-    })
-}
-
-/// A submenu that opens to the right of its button.
-///
-/// The browser tries other positions if the submenu does not fit in the window.
-#[component]
-pub async fn dropdown_menu_sub_content(
-    /// The submenu ID to pass to the trigger's `target`.
-    id: &str,
-    /// Attributes to add to the submenu's `<div>`.
-    #[default]
-    mut attrs: Attributes,
-    /// Items shown inside the submenu.
-    #[default]
-    child: Child<'_>,
-) -> Result<impl View> {
-    Ok(view! {
-        <div
-            id=(id)
-            popover="auto"
-            class=(class!(
-                floating_variants(
-                    FloatingAnchor::Invoker,
-                    FloatingSide::Right,
-                    FloatingAlign::Start,
-                ),
-                PANEL,
-                attrs.remove("class"),
-            ))
-            (attrs)
-        >
-            (child)
-        </div>
-    })
-}
-
-/// A non-interactive heading grouping the items after it.
-#[component]
-pub async fn dropdown_menu_label(
-    #[default] mut attrs: Attributes,
-    #[default] child: Child<'_>,
-) -> Result<impl View> {
-    Ok(view! {
-        <p
-            class=(class!(
-                "px-2 py-1.5 text-xs font-medium text-muted-foreground",
-                attrs.remove("class"),
-            ))
-            (attrs)
-        >
-            (child)
-        </p>
-    })
-}
-
-/// A hairline rule separating groups of items.
-#[component]
-pub async fn dropdown_menu_separator(#[default] mut attrs: Attributes) -> Result<impl View> {
-    Ok(view! {
-        <hr class=(class!("-mx-1 my-1 border-border", attrs.remove("class"))) (attrs)>
     })
 }

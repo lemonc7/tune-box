@@ -1,5 +1,3 @@
-mod transport;
-
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use crate::{
@@ -17,11 +15,9 @@ use axum::{
     body::Body,
     extract::{Query, State},
     http::{HeaderMap, Request, StatusCode, header},
-    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
 };
-use futures_util::StreamExt;
 use garde::Validate;
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
@@ -29,7 +25,10 @@ use rmcp::transport::streamable_http_server::{
 use subtle::ConstantTimeEq;
 use tokio::{net::TcpListener, signal};
 use tokio_util::sync::CancellationToken;
-use topcoat::router::tower::TowerService;
+use topcoat::router::{
+    LayerFn, RouterService,
+    tower::{TowerLayer, TowerRoute},
+};
 use tower::{ServiceBuilder, limit::ConcurrencyLimitLayer};
 use tower_http::{
     catch_panic::CatchPanicLayer,
@@ -40,7 +39,6 @@ use tower_http::{
 
 use crate::api_error::ApiError;
 
-const HTTP_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 const MANAGER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
@@ -87,19 +85,13 @@ async fn serve(
         Default::default(),
         mcp_config,
     );
-    let authenticated_mcp = ServiceBuilder::new()
-        .layer(middleware::from_fn_with_state(
-            McpAuthToken(Arc::from(config.server.mcp_token.as_str())),
-            require_mcp_token,
-        ))
-        .service(mcp);
 
     let request_timeout = Duration::from_secs(config.server.request_timeout);
     let http_layers = ServiceBuilder::new()
         .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
         .layer(
             TraceLayer::new_for_http()
-                .make_span_with(|request: &Request<Body>| {
+                .make_span_with(|request: &Request<topcoat::router::Body>| {
                     let request_id = request
                         .extensions()
                         .get::<RequestId>()
@@ -112,6 +104,8 @@ async fn serve(
                         uri = %request.uri(),
                     )
                 })
+                // Topcoat uses errors internally for rewrites; HTTP status is logged below.
+                .on_failure(())
                 .on_request(DefaultOnRequest::new().level(tracing::Level::INFO))
                 .on_response(DefaultOnResponse::new().level(tracing::Level::INFO)),
         )
@@ -121,41 +115,34 @@ async fn serve(
         ))
         .layer(CatchPanicLayer::new());
 
-    let topcoat = crate::app::router(
-        Arc::clone(&service),
+    let api = Router::new()
+        .route("/api/preview", get(stream_preview))
+        .nest_service("/mcp", mcp)
+        .with_state(Arc::clone(&service));
+    let router = crate::app::router_builder(
+        service,
         manager_handle.clone(),
         download_events,
         request_timeout,
         shutdown.clone(),
-    );
-    let timed_router = Router::new()
-        .route("/api/preview", get(stream_preview))
-        .nest_service("/mcp", authenticated_mcp)
-        .fallback_service(TowerService::new(topcoat))
-        .layer(TimeoutLayer::with_status_code(
-            StatusCode::GATEWAY_TIMEOUT,
-            request_timeout,
-        ));
-    let router = Router::new()
-        .merge(timed_router)
-        .with_state(service)
-        .layer(http_layers)
-        .layer(middleware::from_fn_with_state(
-            shutdown.clone(),
-            cancel_on_shutdown,
-        ));
+    )
+    .route(TowerRoute::any("/api/preview", api.clone()))
+    .route(TowerRoute::any("/mcp", api.clone()))
+    .route(TowerRoute::any("/mcp/{*path}", api))
+    .layer(TowerLayer::new(TimeoutLayer::with_status_code(
+        StatusCode::GATEWAY_TIMEOUT,
+        request_timeout,
+    )))
+    .layer(mcp_auth_layer(&config.server.mcp_token))
+    .layer(TowerLayer::new(http_layers))
+    .build();
 
     let address = server_address(config.server.port)?;
-    let listener =
-        transport::ShutdownListener::new(TcpListener::bind(address).await?, shutdown.clone());
+    let listener = TcpListener::bind(address).await?;
     tracing::info!(%address, "服务器已启动");
 
     let server_shutdown = shutdown.clone();
-    let mut server_task = tokio::spawn(async move {
-        axum::serve(listener, router)
-            .with_graceful_shutdown(server_shutdown.cancelled_owned())
-            .await
-    });
+    let mut server_task = tokio::spawn(serve_http(listener, router, server_shutdown));
     let mut manager_task = tokio::spawn(manager.run());
 
     tokio::select! {
@@ -165,10 +152,10 @@ async fn serve(
             manager_handle.shutdown();
 
             let (server_result, manager_result) = tokio::join!(
-                wait_for_http_server(&mut server_task),
+                &mut server_task,
                 wait_for_manager(&mut manager_task),
             );
-            server_result?;
+            server_result??;
             manager_result?;
         }
         server_result = &mut server_task => {
@@ -183,7 +170,7 @@ async fn serve(
         manager_result = &mut manager_task => {
             tracing::error!("下载管理器意外终止");
             shutdown.cancel();
-            wait_for_http_server(&mut server_task).await?;
+            server_task.await??;
             manager_result??;
             return Err("下载管理器意外终止".into());
         }
@@ -192,23 +179,15 @@ async fn serve(
     Ok(())
 }
 
-/// Graceful shutdown must also end pending handlers and streaming response bodies.
-async fn cancel_on_shutdown(
-    State(shutdown): State<CancellationToken>,
-    request: Request<Body>,
-    next: Next,
-) -> Response {
-    let response = tokio::select! {
-        biased;
-        _ = shutdown.cancelled() => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-        response = next.run(request) => response,
-    };
-    response.map(|body| {
-        Body::from_stream(
-            body.into_data_stream()
-                .take_until(shutdown.cancelled_owned()),
-        )
-    })
+async fn serve_http(
+    listener: TcpListener,
+    router: topcoat::router::Router,
+    shutdown: CancellationToken,
+) -> std::io::Result<()> {
+    // Stop playback and other HTTP connections immediately. The download manager
+    // has its own shutdown sequence to persist unfinished work.
+    let service = RouterService::new(router).shutdown_timeout(Duration::ZERO);
+    topcoat::serve_until(listener, service, shutdown.cancelled_owned()).await
 }
 
 async fn stream_preview(
@@ -256,22 +235,34 @@ async fn stream_preview(
     response
 }
 
+fn mcp_auth_layer(token: &str) -> LayerFn {
+    LayerFn::new(None::<&str>, |cx, body, next| {
+        Box::pin(require_mcp_token(cx, body, next))
+    })
+    .with(McpAuthToken(Arc::from(token)))
+}
+
 async fn require_mcp_token(
-    State(expected): State<McpAuthToken>,
-    request: Request<Body>,
-    next: Next,
-) -> Response {
-    if has_valid_mcp_token(request.headers(), &expected.0) {
-        return next.run(request).await;
+    cx: &topcoat::context::Cx,
+    body: topcoat::router::Body,
+    next: topcoat::router::Next<'_>,
+) -> topcoat::Result<topcoat::router::response::Response> {
+    use topcoat::{context::context, router::request};
+
+    let path = request::uri(cx).path();
+    let is_mcp = path == "/mcp" || path.starts_with("/mcp/");
+    if !is_mcp || has_valid_mcp_token(request::headers(cx), &context::<McpAuthToken>(cx).0) {
+        return next.run(cx, body).await;
     }
 
     tracing::warn!("MCP 请求鉴权失败");
-    let mut response = (StatusCode::UNAUTHORIZED, "MCP token 无效").into_response();
+    let mut response = axum::http::Response::new(topcoat::router::Body::from("MCP token 无效"));
+    *response.status_mut() = StatusCode::UNAUTHORIZED;
     response.headers_mut().insert(
         header::WWW_AUTHENTICATE,
         header::HeaderValue::from_static("Bearer realm=\"tune-box-mcp\""),
     );
-    response
+    Ok(response)
 }
 
 fn has_valid_mcp_token(headers: &HeaderMap, expected: &str) -> bool {
@@ -291,27 +282,6 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
 
 fn server_address(port: u32) -> Result<SocketAddr, std::num::TryFromIntError> {
     Ok(SocketAddr::from(([0, 0, 0, 0], u16::try_from(port)?)))
-}
-
-async fn wait_for_http_server(
-    task: &mut tokio::task::JoinHandle<std::io::Result<()>>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    match tokio::time::timeout(HTTP_SHUTDOWN_TIMEOUT, &mut *task).await {
-        Ok(result) => result??,
-        Err(_) => {
-            tracing::warn!(
-                timeout_seconds = HTTP_SHUTDOWN_TIMEOUT.as_secs(),
-                "HTTP 连接未在期限内结束，强制停止服务"
-            );
-            task.abort();
-            if let Err(error) = task.await
-                && !error.is_cancelled()
-            {
-                return Err(error.into());
-            }
-        }
-    }
-    Ok(())
 }
 
 async fn wait_for_manager(
@@ -362,6 +332,7 @@ mod tests {
     use axum::http::{HeaderMap, HeaderValue, header};
 
     use super::{constant_time_eq, has_valid_mcp_token};
+    use topcoat::router::tower::TowerRoute;
 
     #[test]
     fn compares_mcp_tokens_without_early_byte_exit() {
@@ -395,93 +366,154 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn shutdown_ends_a_pending_response_stream() {
+    async fn mcp_auth_protects_upgrades_and_leaves_other_paths_public() {
         use axum::{
             Router,
-            body::{Body, Bytes},
-            middleware,
+            http::{Request, StatusCode},
             routing::get,
         };
-        use futures_util::{StreamExt, stream};
-        use tokio_util::sync::CancellationToken;
-        use tower::ServiceExt;
-        let shutdown = CancellationToken::new();
-        let router = Router::new()
-            .route(
-                "/stream",
-                get(|| async {
-                    Body::from_stream(
-                        stream::once(async {
-                            Ok::<_, std::convert::Infallible>(Bytes::from_static(b"ready"))
-                        })
-                        .chain(stream::pending()),
-                    )
-                }),
-            )
-            .layer(middleware::from_fn_with_state(
-                shutdown.clone(),
-                super::cancel_on_shutdown,
-            ));
-        let response = router
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/stream")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
+        use topcoat::{router::Body, runtime::RuntimeLayer};
+
+        let api = Router::new()
+            .route("/mcp", get(|| async { "mcp" }))
+            .route("/mcp-other", get(|| async { "public" }));
+        let router = topcoat::router::Router::builder()
+            .route(TowerRoute::any("/{*path}", api))
+            .layer(RuntimeLayer::new())
+            .layer(super::mcp_auth_layer("secret-token"))
+            .build();
+        for (path, token, status) in [
+            ("/mcp", None, StatusCode::UNAUTHORIZED),
+            ("/mcp/child", None, StatusCode::UNAUTHORIZED),
+            ("/mcp", Some("Bearer secret-token"), StatusCode::OK),
+            ("/mcp-other", None, StatusCode::OK),
+        ] {
+            let mut request = Request::builder().uri(path);
+            if let Some(token) = token {
+                request = request.header(header::AUTHORIZATION, token);
+            }
+            assert_eq!(
+                router
+                    .handle(request.body(Body::empty()).unwrap())
+                    .await
+                    .status(),
+                status
+            );
+        }
+        let upgrade = Request::builder()
+            .uri("/mcp")
+            .header(header::CONNECTION, "upgrade")
+            .header(header::UPGRADE, "websocket")
+            .header(header::SEC_WEBSOCKET_PROTOCOL, "topcoat-runtime")
+            .header(header::SEC_WEBSOCKET_VERSION, "13")
+            .header(header::SEC_WEBSOCKET_KEY, "dGhlIHNhbXBsZSBub25jZQ==")
+            .body(Body::empty())
             .unwrap();
-        let mut body = response.into_body().into_data_stream();
-        assert_eq!(body.next().await.unwrap().unwrap(), "ready");
-        shutdown.cancel();
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(500), body.next())
-                .await
-                .unwrap()
-                .is_none()
+        assert_eq!(
+            router.handle(upgrade).await.status(),
+            StatusCode::UNAUTHORIZED
         );
     }
 
     #[tokio::test]
-    async fn shutdown_cancels_a_handler_that_has_not_responded() {
-        use axum::{Router, body::Body, http::StatusCode, middleware, routing::get};
-        use std::sync::Arc;
-        use tokio::sync::Notify;
+    async fn shutdown_does_not_wait_for_a_slow_audio_listener() {
+        use axum::{
+            Router,
+            body::{Body, Bytes},
+            routing::get,
+        };
+        use futures_util::stream;
+        use std::{sync::Arc, time::Duration};
+        use tokio::{
+            io::AsyncWriteExt,
+            net::{TcpListener, TcpStream},
+            sync::Notify,
+        };
         use tokio_util::sync::CancellationToken;
-        use tower::ServiceExt;
+
         let shutdown = CancellationToken::new();
-        let started = Arc::new(Notify::new());
-        let notify = started.clone();
-        let router = Router::new()
-            .route(
-                "/pending",
-                get(move || {
-                    let notify = notify.clone();
-                    async move {
-                        notify.notify_one();
-                        std::future::pending::<StatusCode>().await
-                    }
-                }),
-            )
-            .layer(middleware::from_fn_with_state(
-                shutdown.clone(),
-                super::cancel_on_shutdown,
-            ));
-        let response = tokio::spawn(
-            router.oneshot(
-                axum::http::Request::builder()
-                    .uri("/pending")
-                    .body(Body::empty())
-                    .unwrap(),
-            ),
+        let streaming = Arc::new(Notify::new());
+        let started = streaming.clone();
+        let router = Router::new().route(
+            "/audio",
+            get(move || {
+                let started = started.clone();
+                async move {
+                    Body::from_stream(stream::repeat_with(move || {
+                        started.notify_one();
+                        Ok::<_, std::convert::Infallible>(Bytes::from_static(&[0; 64 * 1024]))
+                    }))
+                }
+            }),
         );
-        started.notified().await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(super::serve_http(
+            listener,
+            topcoat::router::Router::builder()
+                .route(TowerRoute::any("/audio", router))
+                .build(),
+            shutdown.clone(),
+        ));
+        let mut audio = TcpStream::connect(address).await.unwrap();
+        audio
+            .write_all(b"GET /audio HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        streaming.notified().await;
+        // Let the server fill its send buffer while the media client is not reading.
+        tokio::time::sleep(Duration::from_millis(100)).await;
         shutdown.cancel();
-        let response = tokio::time::timeout(std::time::Duration::from_millis(500), response)
+        tokio::time::timeout(Duration::from_secs(1), server)
+            .await
+            .expect("shutdown must not wait for the audio client to read")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            Arc::strong_count(&streaming),
+            1,
+            "the audio source must be released"
+        );
+    }
+
+    #[tokio::test]
+    async fn shutdown_closes_an_incomplete_http_request() {
+        use std::time::Duration;
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::{TcpListener, TcpStream},
+        };
+        use tokio_util::sync::CancellationToken;
+
+        let shutdown = CancellationToken::new();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(super::serve_http(
+            listener,
+            topcoat::router::Router::builder().build(),
+            shutdown.clone(),
+        ));
+        let mut client = TcpStream::connect(address).await.unwrap();
+        client
+            .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n")
+            .await
+            .unwrap();
+        shutdown.cancel();
+        tokio::time::timeout(Duration::from_secs(1), server)
             .await
             .unwrap()
             .unwrap()
             .unwrap();
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let mut buffer = [0; 1];
+        let read = tokio::time::timeout(Duration::from_secs(1), client.read(&mut buffer))
+            .await
+            .unwrap();
+        match read {
+            Ok(count) => assert_eq!(count, 0),
+            Err(error) => assert!(matches!(
+                error.kind(),
+                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+            )),
+        }
     }
 }

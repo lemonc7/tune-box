@@ -1,5 +1,4 @@
 (() => {
-  const URL_KEY = "tune-box:search:url";
   const STATE_KEY = "tune-box:search:state";
   // Storage may be unavailable in private/embedded browser contexts.
   const read = (key) => {
@@ -8,14 +7,14 @@
   const write = (key, value) => {
     try { sessionStorage.setItem(key, value); } catch { /* optional persistence */ }
   };
+  let state;
+  try { state = JSON.parse(read(STATE_KEY)) || {}; } catch { state = {}; }
   const savedUrl = () => {
     try {
-      const url = new URL(read(URL_KEY), location.origin);
+      const url = new URL(state.url || "/", location.origin);
       return url.origin === location.origin && url.pathname === "/" ? url.pathname + url.search : "/";
     } catch { return "/"; }
   };
-  let state;
-  try { state = JSON.parse(read(STATE_KEY)) || {}; } catch { state = {}; }
   let frame = 0;
   let scroller = null;
   let resetScroll = false;
@@ -74,8 +73,7 @@
       if (scroller && (entered || resetScroll || identity !== resultIdentity)) scroller.scrollTop = top;
       const params = new URLSearchParams({ provider, q: query, pages });
       const resultUrl = "/?" + params.toString();
-      state = { ...state, identity, top: scroller?.scrollTop || 0 };
-      write(URL_KEY, resultUrl);
+      state = { ...state, url: resultUrl, identity, top: scroller?.scrollTop || 0 };
       persist();
       if (location.search !== "?" + params.toString()) history.replaceState(history.state, "", resultUrl);
       resultIdentity = identity;

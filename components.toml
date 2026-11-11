@@ -9,27 +9,27 @@ hash = "sha256:5e370e648fef95d78c8b048d99be7f7d79fd82132f8c9cc1ce854d3b73024137"
 file = "assets/tailwind.css"
 
 [registries.topcoat.components.alert]
-hash = "sha256:47c33b40d0a966b88a113ad13b6c17d9c3f104128b45b7fea297eb2a0b9c5f9c"
+hash = "sha256:e92db3e117e52149a1410956293c90544ac8679341427f8f27f6de95a90f73c6"
 file = "src/ui/alert.rs"
 
 [registries.topcoat.components.alert_dialog]
-hash = "sha256:59329070384145eceb1ac54aab6143862415024a10d461892395c11bf927db38"
+hash = "sha256:be90ad14acb6273ca0cc0ee23882da225ee6bc6c3ad0fa9a83e4e87a633fb978"
 file = "src/ui/alert_dialog.rs"
 
 [registries.topcoat.components.badge]
-hash = "sha256:bf27385418a098c0003e7acebd2a94aa0d49795bb6ec6d685428da287037fea9"
+hash = "sha256:4d9c160f211e8a29a0fcad069f104229a5b4629bf9774fd2f490b747175f90d8"
 file = "src/ui/badge.rs"
 
 [registries.topcoat.components.button]
-hash = "sha256:1b40f815a96997b28f35b8f385f5849d86ca53ba47fb752a3e795bfc24c3a55d"
+hash = "sha256:53bddb06a7db178a09d1e9395c1edb5e055b5f50107e8d4708ca029ecc1593af"
 file = "src/ui/button.rs"
 
 [registries.topcoat.components.dialog]
-hash = "sha256:97494bc086959953eff0e1a28ba72be8268cd4c38d83b50259c13788a3931e3c"
+hash = "sha256:bbcce6b5cd511ed60d1de887f90b099c01aaa3c9c38fa87bfa6337614a737c32"
 file = "src/ui/dialog.rs"
 
 [registries.topcoat.components.dropdown_menu]
-hash = "sha256:f4144823926ae64c0e5f4f89cce141ea2ecca0e423d8640cf8114e84dccb52c9"
+hash = "sha256:4357a7c9af23128d3f1d190fc50dc9da3b91d26a7add583e9e198ce14e6349b8"
 file = "src/ui/dropdown_menu.rs"
 
 [registries.topcoat.components.floating]
@@ -37,15 +37,15 @@ hash = "sha256:66636f7861a3eb370ee736de1a40aff889ec15e491d7aae57b64ad05e25d5cdd"
 file = "src/ui/floating.rs"
 
 [registries.topcoat.components.input]
-hash = "sha256:c96f34a75f49d24388eb854b864033954060896ae008e76a229ab306299185fd"
+hash = "sha256:22c01bc78089bfc7e22406af86cfd1e9ba6074f60a169b331dfe3e3882e93912"
 file = "src/ui/input.rs"
 
 [registries.topcoat.components.label]
-hash = "sha256:a8da6e188c553a4d3f859a747d73fa7115dc53470131e331511c597026925992"
+hash = "sha256:89abd07da8fafb8710885adc411a05745c87a4a760b56dea8630feb0fb6d36d4"
 file = "src/ui/label.rs"
 
 [registries.topcoat.components.progress]
-hash = "sha256:c4ade4c149bc414dff7af49a3892fc41d185da9f4bfb3d48dc73e0d48913e0fb"
+hash = "sha256:4ca216a40620bdb7df1e882bd57c061f1f7e08e65a2a737d8dbafbc38d91069f"
 file = "src/ui/progress.rs"
 
 [registries.topcoat.components.select]
@@ -53,9 +53,9 @@ hash = "sha256:044fb72b888ef18e16ed17feeb495010f9aaad8fde8b0933ff750e66d612c9ff"
 file = "src/ui/select.rs"
 
 [registries.topcoat.components.spinner]
-hash = "sha256:77506179aea385b0507bf9ddae18f7df19ca59e7e755b9f69f0f57c5e75c5c61"
+hash = "sha256:b6f56c33a0fe596251eda25d24be84c463f6ec04a4ecefcbd70ec2fc20cfa38d"
 file = "src/ui/spinner.rs"
 
 [registries.topcoat.components.tabs]
-hash = "sha256:a9553fe4b7845c6023cfbfd098e084740b4517bcf671ee371095286c36f0fbfc"
+hash = "sha256:dab0fabe3745d18793cbcc15fbb538478e5c8d26631a8cfb1294f489befd6690"
 file = "src/ui/tabs.rs"

@@ -105,10 +105,7 @@ impl FloatingAnchor {
     }
 }
 
-/// Add these classes to the element that [`FloatingAnchor::Scope`] panels should follow.
-///
-/// Place the panels inside this element. Each copy of the element positions its own
-/// panels independently.
+/// Classes for the parent of a panel using [`FloatingAnchor::Scope`].
 #[allow(dead_code)]
 pub const FLOATING_SCOPE: StaticClass =
     class!("[anchor-name:--floating-anchor] [anchor-scope:--floating-anchor]");
