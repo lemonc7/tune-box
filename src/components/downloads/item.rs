@@ -1,24 +1,25 @@
-use super::change_download;
 use crate::{
-    app::{
-        _shared::components::{artists, cover_image},
-        download_events,
-    },
-    domain::download::{Download, DownloadEvent, Status},
-    presentation::download_progress,
-    ui::{
-        alert_dialog::alert_dialog,
-        badge::{BadgeVariant, badge},
-        button::{ButtonSize, ButtonVariant, button, button_variants},
-        dialog::{dialog_content, dialog_description, dialog_footer, dialog_header, dialog_title},
-        dropdown_menu::{
-            dropdown_menu, dropdown_menu_content, dropdown_menu_item, dropdown_menu_trigger,
+    components::{
+        presentation::download_progress,
+        shared::{artists, cover_image},
+        ui::{
+            alert_dialog::alert_dialog,
+            badge::{BadgeVariant, badge},
+            button::{ButtonSize, ButtonVariant, button, button_variants},
+            dialog::{
+                dialog_content, dialog_description, dialog_footer, dialog_header, dialog_title,
+            },
+            dropdown_menu::{
+                dropdown_menu, dropdown_menu_content, dropdown_menu_item, dropdown_menu_trigger,
+            },
+            floating::FloatingAlign,
+            icons::{AppIcon, app_icon},
+            progress::progress as progress_bar,
+            spinner::spinner,
         },
-        floating::FloatingAlign,
-        icons::{AppIcon, app_icon},
-        progress::progress as progress_bar,
-        spinner::spinner,
     },
+    domain::download::{Download, DownloadEvent, Status, procedure::change_download},
+    web::{download_events, shutdown},
 };
 use tokio::sync::broadcast::error::RecvError;
 use topcoat::{
@@ -140,7 +141,7 @@ async fn download_progress_region(
             }
             loop {
                 match tokio::select! {
-                    _ = crate::app::shutdown(cx).cancelled() => break 'updates Ok(token),
+                    _ = shutdown(cx).cancelled() => break 'updates Ok(token),
                     event = changed.recv() => event,
                 } {
                     Ok(

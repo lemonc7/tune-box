@@ -1,6 +1,6 @@
 # Topcoat UI install state. Managed by `topcoat ui`.
 version = 1
-components_dir = "src/ui"
+components_dir = "src/components/ui"
 
 [theme]
 name = "neutral"
@@ -10,52 +10,52 @@ file = "assets/tailwind.css"
 
 [registries.topcoat.components.alert]
 hash = "sha256:e92db3e117e52149a1410956293c90544ac8679341427f8f27f6de95a90f73c6"
-file = "src/ui/alert.rs"
+file = "src/components/ui/alert.rs"
 
 [registries.topcoat.components.alert_dialog]
 hash = "sha256:be90ad14acb6273ca0cc0ee23882da225ee6bc6c3ad0fa9a83e4e87a633fb978"
-file = "src/ui/alert_dialog.rs"
+file = "src/components/ui/alert_dialog.rs"
 
 [registries.topcoat.components.badge]
 hash = "sha256:4d9c160f211e8a29a0fcad069f104229a5b4629bf9774fd2f490b747175f90d8"
-file = "src/ui/badge.rs"
+file = "src/components/ui/badge.rs"
 
 [registries.topcoat.components.button]
 hash = "sha256:53bddb06a7db178a09d1e9395c1edb5e055b5f50107e8d4708ca029ecc1593af"
-file = "src/ui/button.rs"
+file = "src/components/ui/button.rs"
 
 [registries.topcoat.components.dialog]
 hash = "sha256:bbcce6b5cd511ed60d1de887f90b099c01aaa3c9c38fa87bfa6337614a737c32"
-file = "src/ui/dialog.rs"
+file = "src/components/ui/dialog.rs"
 
 [registries.topcoat.components.dropdown_menu]
 hash = "sha256:4357a7c9af23128d3f1d190fc50dc9da3b91d26a7add583e9e198ce14e6349b8"
-file = "src/ui/dropdown_menu.rs"
+file = "src/components/ui/dropdown_menu.rs"
 
 [registries.topcoat.components.floating]
 hash = "sha256:66636f7861a3eb370ee736de1a40aff889ec15e491d7aae57b64ad05e25d5cdd"
-file = "src/ui/floating.rs"
+file = "src/components/ui/floating.rs"
 
 [registries.topcoat.components.input]
 hash = "sha256:22c01bc78089bfc7e22406af86cfd1e9ba6074f60a169b331dfe3e3882e93912"
-file = "src/ui/input.rs"
+file = "src/components/ui/input.rs"
 
 [registries.topcoat.components.label]
 hash = "sha256:89abd07da8fafb8710885adc411a05745c87a4a760b56dea8630feb0fb6d36d4"
-file = "src/ui/label.rs"
+file = "src/components/ui/label.rs"
 
 [registries.topcoat.components.progress]
 hash = "sha256:4ca216a40620bdb7df1e882bd57c061f1f7e08e65a2a737d8dbafbc38d91069f"
-file = "src/ui/progress.rs"
+file = "src/components/ui/progress.rs"
 
 [registries.topcoat.components.select]
 hash = "sha256:044fb72b888ef18e16ed17feeb495010f9aaad8fde8b0933ff750e66d612c9ff"
-file = "src/ui/select.rs"
+file = "src/components/ui/select.rs"
 
 [registries.topcoat.components.spinner]
 hash = "sha256:b6f56c33a0fe596251eda25d24be84c463f6ec04a4ecefcbd70ec2fc20cfa38d"
-file = "src/ui/spinner.rs"
+file = "src/components/ui/spinner.rs"
 
 [registries.topcoat.components.tabs]
 hash = "sha256:dab0fabe3745d18793cbcc15fbb538478e5c8d26631a8cfb1294f489befd6690"
-file = "src/ui/tabs.rs"
+file = "src/components/ui/tabs.rs"

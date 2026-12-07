@@ -1,4 +1,4 @@
-use crate::ui::button::{ButtonSize, ButtonVariant, button};
+use crate::components::ui::button::{ButtonSize, ButtonVariant, button};
 use topcoat::{
     Result,
     context::Cx,
@@ -7,19 +7,16 @@ use topcoat::{
 };
 
 // All page lists use the same bounded, accumulated pagination.
-pub(in crate::app) const PAGE_SIZE: i64 = 20;
-pub(in crate::app) const MAX_ITEMS: usize = 500;
-pub(in crate::app) const MAX_PAGES: usize = MAX_ITEMS / PAGE_SIZE as usize;
+pub(crate) const PAGE_SIZE: i64 = 20;
+pub(crate) const MAX_ITEMS: usize = 500;
+pub(crate) const MAX_PAGES: usize = MAX_ITEMS / PAGE_SIZE as usize;
 
-pub(in crate::app) fn visible_items(pages: usize) -> usize {
+pub(crate) fn visible_items(pages: usize) -> usize {
     pages.clamp(1, MAX_PAGES) * PAGE_SIZE as usize
 }
 
 #[component]
-pub(in crate::app) async fn more_trigger(
-    cx: &Cx,
-    visible_pages: Signal<usize>,
-) -> Result<impl View> {
+pub(crate) async fn more_trigger(cx: &Cx, visible_pages: Signal<usize>) -> Result<impl View> {
     let page = visible_pages.get_untracked();
     Ok(view! {
         <tune-pagination

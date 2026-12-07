@@ -1,4 +1,4 @@
-use crate::ui::{
+use crate::components::ui::{
     button::{ButtonSize, ButtonVariant, button},
     icons::{AppIcon, app_icon},
 };
@@ -10,7 +10,7 @@ use topcoat::{
 };
 
 #[component]
-pub(in crate::app) async fn player_bar(cx: &Cx) -> Result<impl View> {
+pub(crate) async fn player_bar(cx: &Cx) -> Result<impl View> {
     // The browser owns this template's shadow DOM so page updates cannot restart audio.
     Ok(view! {
         <tune-player id="player" class="shrink-0">

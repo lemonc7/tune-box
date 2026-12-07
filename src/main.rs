@@ -2,12 +2,12 @@
 
 mod app;
 mod backend;
+mod components;
 mod config;
 mod db;
 mod domain;
-mod presentation;
 mod server;
-mod ui;
+mod web;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {

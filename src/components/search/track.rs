@@ -1,24 +1,25 @@
 use crate::{
-    app::error::ApiError,
-    app::{
-        _shared::components::{action_button, artists, cover_image},
-        api::preview::{PreviewRequest, stream_preview},
-        manager, service,
+    app::api::preview::{PreviewRequest, stream_preview},
+    components::{
+        shared::{action_button, artists, cover_image},
+        ui::{
+            button::{ButtonSize, ButtonVariant, button},
+            icons::{AppIcon, app_icon},
+        },
     },
-    domain::download::CreateDownloadRequest,
-    domain::music::Track,
-    ui::{
-        button::{ButtonSize, ButtonVariant, button},
-        icons::{AppIcon, app_icon},
+    domain::{
+        download::{CreateDownloadRequest, procedure::create_download},
+        music::Track,
     },
 };
 use topcoat::{
     Result,
     context::Cx,
     router::href,
-    runtime::{Event, procedure, signal},
+    runtime::{Event, signal},
     view::{View, attributes, component, view},
 };
+
 #[component]
 pub(super) async fn track_item(cx: &Cx, track: Track) -> Result<impl View> {
     let message = signal(cx, String::new);
@@ -118,22 +119,4 @@ pub(super) async fn track_item(cx: &Cx, track: Track) -> Result<impl View> {
             </div>
         </tune-operation>
     })
-}
-
-#[procedure]
-pub(crate) async fn create_download(cx: &Cx, request: CreateDownloadRequest) -> Result<String> {
-    let created = match service(cx).create_download(request).await {
-        Ok(created) => created,
-        Err(error) => return Ok(ApiError::from(error).message().to_owned()),
-    };
-
-    if let Some(id) = created {
-        if let Err(error) = manager(cx).wake().await {
-            return Ok(ApiError::from(error).message().to_owned());
-        }
-        tracing::info!(task_id = id, "下载任务已加入队列");
-        Ok("已加入下载队列".to_owned())
-    } else {
-        Ok("下载任务已存在".to_owned())
-    }
 }

@@ -3,7 +3,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::domain::library::SongPage;
 use time::OffsetDateTime;
 use tokio::fs;
 
@@ -14,9 +13,20 @@ use crate::{
     domain::error::{DownloadError, ServiceError},
 };
 
-use super::repository::ScannedSong;
+use super::{LibrarySnapshot, SongPage, repository::ScannedSong};
 
 impl Service {
+    pub(crate) async fn library_snapshot(
+        &self,
+        query: &str,
+        before_id: Option<i64>,
+        limit: i64,
+    ) -> Result<LibrarySnapshot, ServiceError> {
+        let page = self.list_songs(query, before_id, limit).await?;
+        let count = self.count_songs().await?;
+        Ok(LibrarySnapshot { page, count })
+    }
+
     pub async fn list_songs(
         &self,
         keyword: &str,

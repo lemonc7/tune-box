@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{domain::Service, domain::download::manager::ManagerHandle};
 
-pub(super) fn router(
+pub(in crate::app) fn router(
     service: Arc<Service>,
     manager: ManagerHandle,
     shutdown: CancellationToken,

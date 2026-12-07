@@ -1,5 +1,5 @@
 use crate::app::home;
-use crate::ui::{
+use crate::components::ui::{
     alert::{AlertVariant, alert, alert_description, alert_title},
     icons::{AppIcon, app_icon},
     spinner::spinner,
@@ -12,7 +12,7 @@ use topcoat::{
     view::{View, attributes, component, view},
 };
 pub(crate) fn page_error(error: crate::domain::error::ServiceError) -> String {
-    crate::app::error::ApiError::from(error)
+    crate::web::error::ApiError::from(error)
         .message()
         .to_owned()
 }
@@ -64,7 +64,7 @@ pub(crate) async fn error_card(cx: &Cx, title: String, description: String) -> R
 }
 
 #[component]
-pub(in crate::app) async fn error_page(
+pub(crate) async fn error_page(
     cx: &Cx,
     code: u16,
     title: String,
@@ -124,11 +124,11 @@ pub(crate) async fn action_button(
     pending_label: String,
     icon: AppIcon,
     #[default] disabled: bool,
-    #[default] variant: crate::ui::button::ButtonVariant,
-    #[default] size: crate::ui::button::ButtonSize,
+    #[default] variant: crate::components::ui::button::ButtonVariant,
+    #[default] size: crate::components::ui::button::ButtonSize,
     #[default] attrs: topcoat::view::Attributes,
 ) -> Result<impl View> {
-    use crate::ui::button::button;
+    use crate::components::ui::button::button;
     Ok(view! {
         button(
             variant: variant,

@@ -1,3 +1,4 @@
+pub(crate) mod procedure;
 mod repository;
 pub(super) mod service;
 

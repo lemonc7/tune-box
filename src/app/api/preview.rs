@@ -12,13 +12,13 @@ use topcoat::{
 };
 
 use crate::{
-    app::{error::ApiError, service},
     domain::{error::ServiceError, validation::non_blank},
+    web::{error::ApiError, service},
 };
 
 #[topcoat::router::query_params(error = bad_request)]
 #[derive(Debug, Clone, Serialize, Validate, PartialEq, Eq)]
-pub(in crate::app) struct PreviewRequest {
+pub(crate) struct PreviewRequest {
     #[garde(custom(non_blank))]
     pub provider: String,
     // track_id 会拼进上游解析地址，限制长度避免构造出超长请求。
@@ -27,7 +27,7 @@ pub(in crate::app) struct PreviewRequest {
 }
 
 #[route(GET)]
-pub(in crate::app) async fn stream_preview(cx: &Cx) -> Result<Response> {
+pub(crate) async fn stream_preview(cx: &Cx) -> Result<Response> {
     let request = query_params::<PreviewRequest>(cx)?;
     Ok(preview_response(cx, request).await.map(Body::new))
 }

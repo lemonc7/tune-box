@@ -1,6 +1,9 @@
-use super::{components::error_page, player::player_bar};
 use crate::app::{downloads, home, library};
-use crate::ui::icons::{AppIcon, app_icon};
+use crate::components::{
+    player::player_bar,
+    shared::error_page,
+    ui::icons::{AppIcon, app_icon},
+};
 use topcoat::{
     Result,
     asset::asset,

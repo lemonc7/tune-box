@@ -1,22 +1,22 @@
 use crate::{
-    app::error::ApiError,
-    app::{
-        _shared::components::{artists, cover_image},
-        service,
+    components::{
+        presentation::format_bytes,
+        shared::{artists, cover_image},
+        ui::{
+            alert_dialog::alert_dialog,
+            button::{ButtonSize, ButtonVariant, button},
+            dialog::{
+                dialog_content, dialog_description, dialog_footer, dialog_header, dialog_title,
+            },
+            icons::{AppIcon, app_icon},
+        },
     },
-    domain::library::Song,
-    presentation::format_bytes,
-    ui::{
-        alert_dialog::alert_dialog,
-        button::{ButtonSize, ButtonVariant, button},
-        dialog::{dialog_content, dialog_description, dialog_footer, dialog_header, dialog_title},
-        icons::{AppIcon, app_icon},
-    },
+    domain::library::{Song, procedure::delete_song},
 };
 use topcoat::{
     Result,
     context::Cx,
-    runtime::{Event, Signal, procedure, signal},
+    runtime::{Event, Signal, signal},
     view::{View, ViewExt, attributes, component, view},
 };
 #[component]
@@ -168,16 +168,4 @@ async fn song_delete_action(
         </tune-operation>
     }
     .boxed())
-}
-
-#[procedure]
-pub(crate) async fn delete_song(cx: &Cx, id: i64) -> Result<String> {
-    match service(cx).delete_song(id).await {
-        Ok(true) => {
-            tracing::info!(song_id = id, "曲库歌曲已删除");
-            Ok("歌曲已删除".to_owned())
-        }
-        Ok(false) => Ok("歌曲不存在".to_owned()),
-        Err(error) => Ok(ApiError::from(error).message().to_owned()),
-    }
 }
