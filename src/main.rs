@@ -17,7 +17,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 fn init_tracing() {
     use tracing::Level;
-    use tracing_subscriber::{EnvFilter, fmt, fmt::time::ChronoLocal};
+    use tracing_subscriber::{EnvFilter, fmt};
 
     let level = if cfg!(debug_assertions) {
         Level::DEBUG
@@ -28,11 +28,18 @@ fn init_tracing() {
         .with_default_directive(level.into())
         .from_env_lossy()
         .add_directive("hyper_util=warn".parse().expect("有效的日志过滤规则"));
+    let timer: fn(&mut fmt::format::Writer<'_>) -> std::fmt::Result = |writer| {
+        write!(
+            writer,
+            "{}",
+            jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H:%M:%S")
+        )
+    };
 
     fmt()
         .with_env_filter(filter)
         .with_target(false)
-        .with_timer(ChronoLocal::new("%Y-%m-%d %H:%M:%S".to_owned()))
+        .with_timer(timer)
         .with_ansi(std::env::var_os("NO_COLOR").is_none())
         .init();
 }
