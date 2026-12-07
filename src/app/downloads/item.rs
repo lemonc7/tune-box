@@ -1,10 +1,10 @@
 use super::change_download;
 use crate::{
     app::{
-        components::{artists, cover_image},
+        _shared::components::{artists, cover_image},
         download_events,
     },
-    download::{Download, DownloadEvent, Status},
+    domain::download::{Download, DownloadEvent, Status},
     presentation::download_progress,
     ui::{
         alert_dialog::alert_dialog,

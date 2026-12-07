@@ -3,32 +3,16 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 use crate::{
     backend::Backend,
     config::{Config, load_config},
-    error::ServiceError,
-    events::DownloadEvents,
-    manager::{Manager, ManagerHandle},
-    mcp::MusicMcp,
-    request::PreviewRequest,
-    service::Service,
+    domain::Service,
+    domain::download::events::DownloadEvents,
+    domain::download::manager::{Manager, ManagerHandle},
+    domain::error::ServiceError,
 };
-use axum::{
-    Router,
-    body::Body,
-    extract::{Query, State},
-    http::{HeaderMap, Request, StatusCode, header},
-    response::{IntoResponse, Response},
-    routing::get,
-};
-use garde::Validate;
-use rmcp::transport::streamable_http_server::{
-    StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
-};
+use axum::http::{HeaderMap, Request, StatusCode, header};
 use subtle::ConstantTimeEq;
 use tokio::{net::TcpListener, signal};
 use tokio_util::sync::CancellationToken;
-use topcoat::router::{
-    LayerFn, RouterService,
-    tower::{TowerLayer, TowerRoute},
-};
+use topcoat::router::{LayerFn, RouterService, tower::TowerLayer};
 use tower::{ServiceBuilder, limit::ConcurrencyLimitLayer};
 use tower_http::{
     catch_panic::CatchPanicLayer,
@@ -36,8 +20,6 @@ use tower_http::{
     timeout::TimeoutLayer,
     trace::{DefaultOnRequest, DefaultOnResponse, TraceLayer},
 };
-
-use crate::api_error::ApiError;
 
 const MANAGER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -74,18 +56,6 @@ async fn serve(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let shutdown = CancellationToken::new();
 
-    let mcp_config = StreamableHttpServerConfig::default()
-        .disable_allowed_hosts()
-        .with_json_response(true)
-        .with_cancellation_token(shutdown.clone());
-    let mcp_service = Arc::clone(&service);
-    let mcp_manager = manager_handle.clone();
-    let mcp: StreamableHttpService<MusicMcp, LocalSessionManager> = StreamableHttpService::new(
-        move || Ok(MusicMcp::new(Arc::clone(&mcp_service), mcp_manager.clone())),
-        Default::default(),
-        mcp_config,
-    );
-
     let request_timeout = Duration::from_secs(config.server.request_timeout);
     let http_layers = ServiceBuilder::new()
         .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
@@ -115,10 +85,6 @@ async fn serve(
         ))
         .layer(CatchPanicLayer::new());
 
-    let api = Router::new()
-        .route("/api/preview", get(stream_preview))
-        .nest_service("/mcp", mcp)
-        .with_state(Arc::clone(&service));
     let router = crate::app::router_builder(
         service,
         manager_handle.clone(),
@@ -126,9 +92,6 @@ async fn serve(
         request_timeout,
         shutdown.clone(),
     )
-    .route(TowerRoute::any("/api/preview", api.clone()))
-    .route(TowerRoute::any("/mcp", api.clone()))
-    .route(TowerRoute::any("/mcp/{*path}", api))
     .layer(TowerLayer::new(TimeoutLayer::with_status_code(
         StatusCode::GATEWAY_TIMEOUT,
         request_timeout,
@@ -188,51 +151,6 @@ async fn serve_http(
     // has its own shutdown sequence to persist unfinished work.
     let service = RouterService::new(router).shutdown_timeout(Duration::ZERO);
     topcoat::serve_until(listener, service, shutdown.cancelled_owned()).await
-}
-
-async fn stream_preview(
-    State(service): State<Arc<Service>>,
-    headers: HeaderMap,
-    Query(request): Query<PreviewRequest>,
-) -> Response {
-    if let Err(error) = request.validate() {
-        return ApiError::from(ServiceError::InvalidRequest(error.to_string())).into_response();
-    }
-
-    let range = headers
-        .get(header::RANGE)
-        .and_then(|value| value.to_str().ok());
-    let upstream = match service
-        .preview(&request.provider, &request.track_id, range)
-        .await
-    {
-        Ok(response) => response,
-        Err(error) => return ApiError::from(error).into_response(),
-    };
-
-    let status = upstream.status();
-    if status != StatusCode::OK && status != StatusCode::PARTIAL_CONTENT {
-        tracing::warn!(%status, "试听资源服务器返回错误状态");
-        return (StatusCode::BAD_GATEWAY, "试听资源暂时不可用").into_response();
-    }
-
-    let upstream_headers = upstream.headers().clone();
-    let mut response = Response::new(Body::from_stream(upstream.bytes_stream()));
-    *response.status_mut() = status;
-    for name in [
-        header::CONTENT_TYPE,
-        header::CONTENT_LENGTH,
-        header::CONTENT_RANGE,
-        header::ACCEPT_RANGES,
-        header::ETAG,
-        header::LAST_MODIFIED,
-        header::CACHE_CONTROL,
-    ] {
-        if let Some(value) = upstream_headers.get(&name) {
-            response.headers_mut().insert(name, value.clone());
-        }
-    }
-    response
 }
 
 fn mcp_auth_layer(token: &str) -> LayerFn {

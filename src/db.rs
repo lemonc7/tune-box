@@ -1,66 +1,20 @@
-pub mod download;
-pub mod download_state;
-pub mod library;
-
 use std::{path::Path, str::FromStr, time::Duration};
 
 use sqlx::{
     SqlitePool,
     migrate::Migrator,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
-    types::Json,
 };
 
-use crate::{
-    download::{Download, Status},
-    music::Metadata,
-};
 use tokio::fs;
 
-use crate::{error::DatabaseError, events::DownloadEvents};
+use crate::{domain::download::events::DownloadEvents, domain::error::DatabaseError};
 
 static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 
 #[derive(Debug, Clone)]
-pub struct DownloadRecord {
-    pub id: i64,
-    pub provider: String,
-    pub track_id: String,
-    pub metadata: Json<Metadata>,
-    pub status: Status,
-    pub downloaded_bytes: i64,
-    pub total_bytes: Option<i64>,
-    pub version: i64,
-    pub retry_count: i64,
-    pub path: Option<String>,
-    pub error_message: Option<String>,
-}
-
-impl From<DownloadRecord> for Download {
-    fn from(value: DownloadRecord) -> Self {
-        Self {
-            id: value.id,
-            provider: value.provider,
-            track_id: value.track_id,
-            metadata: value.metadata.0,
-            status: value.status,
-            downloaded_bytes: value.downloaded_bytes,
-            total_bytes: value.total_bytes,
-            error_message: value.error_message,
-        }
-    }
-}
-
-pub struct ScannedSong {
-    pub path: String,
-    pub name: String,
-    pub size: i64,
-    pub artists: Vec<String>,
-}
-
-#[derive(Debug, Clone)]
 pub struct Repository {
-    pool: SqlitePool,
+    pub(crate) pool: SqlitePool,
     download_events: DownloadEvents,
 }
 
@@ -131,8 +85,8 @@ mod tests {
     use std::time::Duration;
 
     use crate::{
-        download::{DownloadEvent, Status},
-        music::Metadata,
+        domain::download::{DownloadEvent, Status},
+        domain::music::Metadata,
     };
 
     use super::{Repository, connect_memory};
@@ -254,7 +208,7 @@ mod tests {
 
     #[tokio::test]
     async fn download_categories_only_return_matching_tasks() {
-        use crate::download::DownloadCategory;
+        use crate::domain::download::DownloadCategory;
 
         let repository = Repository::new(connect_memory().await.unwrap());
 

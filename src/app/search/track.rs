@@ -1,11 +1,12 @@
 use crate::{
-    api_error::ApiError,
+    app::error::ApiError,
     app::{
-        components::{action_button, artists, cover_image},
+        _shared::components::{action_button, artists, cover_image},
+        api::preview::{PreviewRequest, stream_preview},
         manager, service,
     },
-    music::Track,
-    request::CreateDownloadRequest,
+    domain::download::CreateDownloadRequest,
+    domain::music::Track,
     ui::{
         button::{ButtonSize, ButtonVariant, button},
         icons::{AppIcon, app_icon},
@@ -14,6 +15,7 @@ use crate::{
 use topcoat::{
     Result,
     context::Cx,
+    router::href,
     runtime::{Event, procedure, signal},
     view::{View, attributes, component, view},
 };
@@ -41,19 +43,16 @@ pub(super) async fn track_item(cx: &Cx, track: Track) -> Result<impl View> {
         track_number: track.track_number.clone(),
         disc_number: track.disc_number.clone(),
     };
-    let play_provider = track.provider.clone();
-    let play_track_id = track.id.clone();
     let play_name = track.name.clone();
     let play_artists = artists.clone();
     let cover = track.cover_url.clone();
     let play_cover = cover.clone();
-    let play_source = format!(
-        "/api/preview?{}",
-        url::form_urlencoded::Serializer::new(String::new())
-            .append_pair("provider", &play_provider)
-            .append_pair("track_id", &play_track_id)
-            .finish()
-    );
+    let play_source = href!(stream_preview)
+        .query(PreviewRequest {
+            provider: track.provider.clone(),
+            track_id: track.id.clone(),
+        })
+        .resolve(cx);
 
     Ok(view! {
         <tune-operation

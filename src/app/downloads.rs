@@ -1,12 +1,14 @@
 mod item;
-use super::pagination::{MAX_ITEMS, more_trigger, visible_items};
+use super::_shared::pagination::{MAX_ITEMS, more_trigger, visible_items};
 use super::{
-    components::{action_button, action_status, empty_state, end_of_list, error_card, page_error},
+    _shared::components::{
+        action_button, action_status, empty_state, end_of_list, error_card, page_error,
+    },
     download_events, manager, service,
 };
 use crate::{
-    api_error::ApiError,
-    download::{DownloadAction, DownloadCategory, DownloadEvent, DownloadPage},
+    app::error::ApiError,
+    domain::download::{DownloadAction, DownloadCategory, DownloadEvent, DownloadPage},
     ui::{
         button::ButtonVariant,
         icons::AppIcon,

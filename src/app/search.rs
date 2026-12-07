@@ -1,13 +1,15 @@
 mod track;
-use super::pagination::{MAX_ITEMS, MAX_PAGES, PAGE_SIZE, more_trigger, visible_items};
+use super::_shared::pagination::{MAX_ITEMS, MAX_PAGES, PAGE_SIZE, more_trigger, visible_items};
 use super::{
-    components::{action_button, action_status, empty_state, end_of_list, error_card, page_error},
+    _shared::components::{
+        action_button, action_status, empty_state, end_of_list, error_card, page_error,
+    },
     home, service,
 };
 use crate::{
-    error::ServiceError,
-    request::SearchRequest,
-    service::Service,
+    domain::Service,
+    domain::error::ServiceError,
+    domain::music::SearchRequest,
     ui::{
         button::ButtonSize, icons::AppIcon, input::input, label::label as form_label,
         select::select,
@@ -295,7 +297,7 @@ async fn load_search_results(
     provider: &str,
     query: &str,
     visible_items: usize,
-) -> std::result::Result<crate::music::MusicResult, ServiceError> {
+) -> std::result::Result<crate::domain::music::MusicResult, ServiceError> {
     let visible_items = visible_items.clamp(PAGE_SIZE as usize, MAX_ITEMS);
     let page_count = visible_items.div_ceil(PAGE_SIZE as usize);
     let mut combined = service
@@ -365,7 +367,7 @@ mod tests {
 
     #[tokio::test]
     async fn growing_and_restoring_search_only_fetches_missing_pages() {
-        let (service, calls) = crate::service::music::tests::fixture().await;
+        let (service, calls) = crate::domain::music::service::tests::fixture().await;
         let first = load_search_results(&service, "test", "song", 20)
             .await
             .unwrap();
@@ -385,7 +387,7 @@ mod tests {
 
     #[tokio::test]
     async fn stops_when_upstream_returns_empty_or_duplicate_pages() {
-        let (service, calls) = crate::service::music::tests::fixture().await;
+        let (service, calls) = crate::domain::music::service::tests::fixture().await;
         for query in ["empty", "duplicate"] {
             let result = load_search_results(&service, "test", query, 500)
                 .await

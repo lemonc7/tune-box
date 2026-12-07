@@ -1,10 +1,10 @@
 use crate::{
-    api_error::ApiError,
+    app::error::ApiError,
     app::{
-        components::{artists, cover_image},
+        _shared::components::{artists, cover_image},
         service,
     },
-    library::Song,
+    domain::library::Song,
     presentation::format_bytes,
     ui::{
         alert_dialog::alert_dialog,

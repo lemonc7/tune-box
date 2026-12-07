@@ -1,24 +1,12 @@
 #![recursion_limit = "256"]
 
-mod api_error;
 mod app;
 mod backend;
 mod config;
 mod db;
-mod download;
-mod error;
-mod events;
-mod library;
-mod manager;
-mod mcp;
-mod music;
-mod net;
+mod domain;
 mod presentation;
-mod provider;
-mod request;
 mod server;
-mod service;
-mod tag;
 mod ui;
 
 #[tokio::main]

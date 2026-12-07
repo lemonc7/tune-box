@@ -5,14 +5,14 @@ use sqlx::SqlitePool;
 use crate::{
     config::Config,
     db::{self, Repository},
-    download::Downloader,
-    error::BackendError,
-    events::DownloadEvents,
-    manager::{Manager, ManagerHandle},
-    net::public_redirect_policy,
-    provider::{Provider, kuwo::KuwoProvider, netease::NeteaseProvider},
-    service::Service,
-    tag::embed::Embedder,
+    domain::Service,
+    domain::download::events::DownloadEvents,
+    domain::download::manager::{Manager, ManagerHandle},
+    domain::download::tagging::Embedder,
+    domain::download::transfer::Downloader,
+    domain::error::BackendError,
+    domain::music::provider::{Provider, kuwo::KuwoProvider, netease::NeteaseProvider},
+    domain::net::public_redirect_policy,
 };
 
 /// 已完成初始化的后端资源，由应用入口负责运行和关闭。

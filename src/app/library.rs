@@ -1,14 +1,16 @@
 mod song;
-use super::pagination::{MAX_ITEMS, more_trigger, visible_items};
+use super::_shared::pagination::{MAX_ITEMS, more_trigger, visible_items};
 use super::{
-    components::{action_button, action_status, empty_state, end_of_list, error_card, page_error},
+    _shared::components::{
+        action_button, action_status, empty_state, end_of_list, error_card, page_error,
+    },
     service,
 };
 use crate::{
-    api_error::ApiError,
-    error::ServiceError,
-    library::LibrarySnapshot,
-    service::Service,
+    app::error::ApiError,
+    domain::Service,
+    domain::error::ServiceError,
+    domain::library::LibrarySnapshot,
     ui::{
         button::{ButtonSize, ButtonVariant},
         icons::AppIcon,
