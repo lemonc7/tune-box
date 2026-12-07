@@ -5,24 +5,28 @@ use crate::{
         pagination::{MAX_ITEMS, more_trigger, visible_items},
         shared::{empty_state, end_of_list, error_card, page_error},
     },
-    web::service,
+    web::state,
 };
 use song::song_item;
 use topcoat::{
     Result,
     context::Cx,
     runtime::{Signal, shard},
-    view::{View, component, view},
+    view::{View, ViewExt, component, view},
 };
 
 #[shard]
 pub(crate) async fn library_list(
     cx: &Cx,
+    active: bool,
     filter: Signal<String>,
     revision: Signal<usize>,
     visible_pages: Signal<usize>,
 ) -> Result<impl View> {
     let _ = cx;
+    if !active {
+        return Ok(view! {}.boxed());
+    }
     let query = filter.get().trim().to_owned();
     let request_revision = revision.get();
     let visible_items = visible_items(visible_pages.get());
@@ -34,7 +38,8 @@ pub(crate) async fn library_list(
             visible_pages: visible_pages,
             request_revision: request_revision
         )
-    })
+    }
+    .boxed())
 }
 
 #[component]
@@ -49,7 +54,8 @@ async fn library_list_content(
     let result = if query.len() > 128 {
         Err("搜索关键词不能超过 128 字节".to_owned())
     } else {
-        service(cx)
+        state(cx)
+            .service
             .library_snapshot(&query, None, visible_items as i64)
             .await
             .map_err(page_error)

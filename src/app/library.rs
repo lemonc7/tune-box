@@ -1,7 +1,7 @@
 use crate::{
     components::{
         library::library_list,
-        shared::{action_button, action_status},
+        shared::{action_button, action_status, loading_state},
         ui::{
             button::{ButtonSize, ButtonVariant},
             icons::AppIcon,
@@ -9,7 +9,7 @@ use crate::{
             label::label as form_label,
         },
     },
-    domain::library::procedure::sync_library,
+    web::{ApiError, state},
 };
 use serde::Serialize;
 use topcoat::{
@@ -17,8 +17,8 @@ use topcoat::{
     context::Cx,
     metadata::Metadata,
     router::{href, page, query_params},
-    runtime::{Event, signal},
-    view::{View, attributes, view},
+    runtime::{Event, Expr, procedure, signal},
+    view::{View, attributes, component, view},
 };
 
 #[topcoat::router::query_params(error = bad_request)]
@@ -30,13 +30,22 @@ struct LibraryPageQuery {
 
 #[page(with(Metadata::new().title("曲库 · Tune Box")))]
 pub(crate) async fn library(cx: &Cx) -> Result<impl View> {
-    let page_query = query_params::<LibraryPageQuery>(cx)?;
-    let query = page_query
-        .query
-        .as_deref()
-        .unwrap_or_default()
-        .trim()
-        .to_owned();
+    query_params::<LibraryPageQuery>(cx)?;
+    super::workspace::render(cx).await
+}
+
+#[component]
+pub(super) async fn panel(cx: &Cx, initial_library: bool, active: Expr<bool>) -> Result<impl View> {
+    let query = if initial_library {
+        query_params::<LibraryPageQuery>(cx)?
+            .query
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    } else {
+        String::new()
+    };
     let draft = signal(cx, || query.clone());
     let filter = signal(cx, || query);
     let revision = signal(cx, || 0usize);
@@ -44,9 +53,15 @@ pub(crate) async fn library(cx: &Cx) -> Result<impl View> {
 
     let message = signal(cx, String::new);
     let syncing = signal(cx, || false);
+    let loading = signal(cx, || false);
     let busy = signal(cx, || false);
     let scan_message = message.clone();
     let scan_failed = message.clone();
+    let waiting = topcoat::runtime::expr!(if loading.get() {
+        message.get().is_empty()
+    } else {
+        false
+    });
 
     Ok(view! {
         <tune-operation
@@ -55,8 +70,13 @@ pub(crate) async fn library(cx: &Cx) -> Result<impl View> {
             :aria-busy=$(if busy.get() {
                 "true"
             } else {
-                if syncing.get() { "true" } else { "false" }
+                if syncing.get() {
+                    "true"
+                } else {
+                    if waiting { "true" } else { "false" }
+                }
             })
+            @tune-results-rendered=$(|_event: Event| loading.set(false))
             @tune-results-ready=$(|_event: Event| busy.set(false))
             @tune-results-failed=$(|_event: Event| {
                 busy.set(false);
@@ -68,6 +88,19 @@ pub(crate) async fn library(cx: &Cx) -> Result<impl View> {
                 message.set("请求超时，请重试".to_owned());
             })
         >
+            <input
+                id="workspace-library-query"
+                type="hidden"
+                @change=$(|event: Event| {
+                    let query = event.target.value;
+                    draft.set(query.clone());
+                    filter.set(query.trim().to_owned());
+                    visible_pages.set(1);
+                    message.set("".to_owned());
+                    loading.set(true);
+                    revision.increment();
+                })
+            >
             <header class="shrink-0 border-b border-border pb-4">
                 <div
                     class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between"
@@ -201,12 +234,39 @@ pub(crate) async fn library(cx: &Cx) -> Result<impl View> {
                 action_status(message: message)
             </header>
             <div class="flex min-h-0 flex-1 flex-col pt-4">
-                library_list(
-                    filter: filter,
-                    revision: revision,
-                    visible_pages: visible_pages
-                )
+                loading_state(visible: waiting)
+                <div class="flex min-h-0 flex-1 flex-col" :hidden=$(loading.get())>
+                    library_list(
+                        active: active,
+                        filter: filter,
+                        revision: revision,
+                        visible_pages: visible_pages
+                    )
+                </div>
             </div>
         </tune-operation>
     })
+}
+
+#[procedure]
+pub(crate) async fn sync_library(cx: &Cx) -> Result<std::result::Result<i64, String>> {
+    match state(cx).service.sync_library().await {
+        Ok(count) => {
+            tracing::info!(song_count = count, "曲库扫描完成");
+            Ok(Ok(count))
+        }
+        Err(error) => Ok(Err(ApiError::from(error).message().to_owned())),
+    }
+}
+
+#[procedure]
+pub(crate) async fn delete_song(cx: &Cx, id: i64) -> Result<String> {
+    match state(cx).service.delete_song(id).await {
+        Ok(true) => {
+            tracing::info!(song_id = id, "曲库歌曲已删除");
+            Ok("歌曲已删除".to_owned())
+        }
+        Ok(false) => Ok("歌曲不存在".to_owned()),
+        Err(error) => Ok(ApiError::from(error).message().to_owned()),
+    }
 }

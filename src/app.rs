@@ -1,13 +1,11 @@
 pub(crate) mod api;
-mod downloads;
+pub(crate) mod downloads;
 mod layout;
-mod library;
+pub(crate) mod library;
 mod search;
+mod workspace;
 
-use crate::{
-    domain::Service, domain::download::events::DownloadEvents,
-    domain::download::manager::ManagerHandle,
-};
+use crate::web::AppState;
 use std::sync::Arc;
 use topcoat::{
     Result,
@@ -18,22 +16,17 @@ use topcoat::{
     runtime::RuntimeLayer,
     view::View,
 };
-pub(crate) fn router_builder(
-    service: Arc<Service>,
-    manager: ManagerHandle,
-    download_events: DownloadEvents,
-    request_timeout: std::time::Duration,
-    shutdown: tokio_util::sync::CancellationToken,
-) -> RouterBuilder {
-    let mcp = api::mcp::router(Arc::clone(&service), manager.clone(), shutdown.clone());
+
+pub(crate) fn router_builder(state: AppState) -> RouterBuilder {
+    let mcp = api::mcp::router(
+        Arc::clone(&state.service),
+        state.manager.clone(),
+        state.shutdown.clone(),
+    );
     routes()
         .route(topcoat::router::tower::TowerRoute::any("/mcp", mcp.clone()))
         .route(topcoat::router::tower::TowerRoute::any("/mcp/{*path}", mcp))
-        .with(service)
-        .with(manager)
-        .with(download_events)
-        .with(request_timeout)
-        .with(shutdown)
+        .with(state)
         .assets(AssetBundle::load().expect("加载 Topcoat 资源包失败"))
         .layer(RuntimeLayer::new())
 }
@@ -49,7 +42,7 @@ async fn app_layout(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
 
 #[page(with(Metadata::new().title("搜索 · Tune Box")))]
 pub(crate) async fn home(cx: &Cx) -> Result<impl View> {
-    search::render(cx).await
+    workspace::render(cx).await
 }
 
 topcoat::router::not_found!();
@@ -58,23 +51,37 @@ topcoat::router::not_found!();
 mod tests {
     use super::*;
     use axum::http::{Method, Request, header};
+    use std::time::Duration;
+    use tokio_util::sync::CancellationToken;
     use topcoat::{
         router::{Body, Route, StatusCode, to_bytes},
         runtime::{Arguments, Surrogated},
     };
 
+    use super::{
+        downloads::{change_download, create_download},
+        library::{delete_song, sync_library},
+    };
     use crate::{
         components::{downloads::download_list, library::library_list, search::search_results},
-        domain::{
-            download::procedure::{change_download, create_download},
-            library::procedure::{delete_song, sync_library},
-        },
+        domain::{download::manager::Manager, music::MusicResult},
     };
 
     #[tokio::test]
     async fn discovers_page_api_and_runtime_routes() {
-        let (service, _) = crate::domain::music::service::tests::fixture().await;
-        let router = routes().with(Arc::new(service)).build();
+        let (service, _, repository) = crate::domain::music::service::tests::fixture().await;
+        let service = Arc::new(service);
+        let download_events = repository.download_events();
+        let (_manager, manager) = Manager::new(repository, Arc::clone(&service), 1);
+        let router = routes()
+            .with(AppState {
+                service,
+                manager,
+                download_events,
+                request_timeout: Duration::from_secs(1),
+                shutdown: CancellationToken::new(),
+            })
+            .build();
         let paths: Vec<_> = router.routes().map(|route| route.path().as_str()).collect();
         // Topcoat represents the root module's route with an empty path.
         for path in [
@@ -82,6 +89,8 @@ mod tests {
             "/downloads",
             "/library",
             "/api/preview",
+            "/api/providers",
+            "/api/search",
             download_list.path().as_str(),
             library_list.path().as_str(),
             search_results.path().as_str(),
@@ -91,6 +100,63 @@ mod tests {
             sync_library.path().as_str(),
         ] {
             assert!(paths.contains(&path), "missing {path} in {paths:?}");
+        }
+
+        let request = Request::builder()
+            .uri("/api/providers")
+            .body(Body::empty())
+            .unwrap();
+        let response = router.handle(request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 1024).await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Vec<String>>(&body).unwrap(),
+            ["test"]
+        );
+
+        let request = Request::builder()
+            .uri("/api/search?provider=test&q=hello+world&page=2&limit=20")
+            .body(Body::empty())
+            .unwrap();
+        let response = router.handle(request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+        let body = to_bytes(response.into_body(), 8192).await.unwrap();
+        let result: MusicResult = serde_json::from_slice(&body).unwrap();
+        assert_eq!(result.query, "hello world");
+        assert_eq!((result.page, result.limit, result.total), (2, 20, 65));
+        assert_eq!(result.tracks.len(), 20);
+        assert_eq!(result.tracks[0].id, "20");
+
+        for (uri, status) in [
+            (
+                "/api/search?provider=test&q=hello&page=no&limit=20",
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "/api/search?provider=test&q=hello&page=1&limit=0",
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "/api/search?provider=unknown&q=hello&page=1&limit=20",
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "/api/search?provider=test&q=failure&page=1&limit=20",
+                StatusCode::BAD_GATEWAY,
+            ),
+        ] {
+            let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
+            let response = router.handle(request).await;
+            assert_eq!(response.status(), status);
+            assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+            let body = to_bytes(response.into_body(), 1024).await.unwrap();
+            let error: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert!(
+                error["error"]
+                    .as_str()
+                    .is_some_and(|message| !message.is_empty())
+            );
         }
 
         let request = Request::builder()

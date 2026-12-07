@@ -1,4 +1,5 @@
 use crate::{
+    app::downloads::change_download,
     components::{
         presentation::download_progress,
         shared::{artists, cover_image},
@@ -18,8 +19,8 @@ use crate::{
             spinner::spinner,
         },
     },
-    domain::download::{Download, DownloadEvent, Status, procedure::change_download},
-    web::{download_events, shutdown},
+    domain::download::{Download, DownloadEvent, Status},
+    web::state,
 };
 use tokio::sync::broadcast::error::RecvError;
 use topcoat::{
@@ -124,7 +125,8 @@ async fn download_progress_region(
     total_bytes: Option<i64>,
 ) -> Result<impl View> {
     Ok(live! {
-        let mut changed = download_events(cx).subscribe();
+        let state = state(cx);
+        let mut changed = state.download_events.subscribe();
         let mut downloaded_bytes = downloaded_bytes;
         let mut total_bytes = total_bytes;
         'updates: loop {
@@ -141,7 +143,7 @@ async fn download_progress_region(
             }
             loop {
                 match tokio::select! {
-                    _ = shutdown(cx).cancelled() => break 'updates Ok(token),
+                    _ = state.shutdown.cancelled() => break 'updates Ok(token),
                     event = changed.recv() => event,
                 } {
                     Ok(

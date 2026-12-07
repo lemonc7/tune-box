@@ -1,13 +1,12 @@
-.git/
 .github/
-.vscode/
 
 target/
-dist/
 data/
 downloads/
-
-config.toml
+.env
+data.db
+data.db-*
+config/config.toml
 
 .dockerignore
 .gitignore

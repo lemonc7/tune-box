@@ -1,101 +1,85 @@
 (() => {
-  const STATE_KEY = "tune-box:search:state";
-  // Storage may be unavailable in private/embedded browser contexts.
-  const read = (key) => {
-    try { return sessionStorage.getItem(key); } catch { return null; }
-  };
-  const write = (key, value) => {
-    try { sessionStorage.setItem(key, value); } catch { /* optional persistence */ }
-  };
-  let state;
-  try { state = JSON.parse(read(STATE_KEY)) || {}; } catch { state = {}; }
-  const savedUrl = () => {
-    try {
-      const url = new URL(state.url || "/", location.origin);
-      return url.origin === location.origin && url.pathname === "/" ? url.pathname + url.search : "/";
-    } catch { return "/"; }
-  };
-  let frame = 0;
-  let scroller = null;
-  let resetScroll = false;
-  let pendingSearch = null;
-  let resultIdentity = "";
-  let lastPage = "";
+  const sections = new Map([
+    ["/", "搜索"],
+    ["/downloads", "下载"],
+    ["/library", "曲库"],
+  ]);
+  const workspaceLocation = () => document.getElementById("workspace-location");
 
-  const persist = () => write(STATE_KEY, JSON.stringify(state));
-  function saveScroll() {
-    if (!scroller?.isConnected || resetScroll) return;
-    state.top = scroller.scrollTop;
-    persist();
-  }
-  // Topcoat handles submission first; keep persistence separate from business state.
   document.addEventListener("submit", event => {
     if (event.target.id !== "search-form" || !event.defaultPrevented) return;
-    const data = new FormData(event.target);
-    pendingSearch = JSON.stringify([data.get("provider"), String(data.get("q") || "").trim()]);
-    resetScroll = true;
+    const scroller = document.getElementById("search-results-scroll");
     if (scroller) scroller.scrollTop = 0;
-    state.top = 0;
-    persist();
-    schedule();
   });
 
-  function sync() {
-    const url = savedUrl();
-    // Set the destination before Topcoat's hover/focus prefetch runs.
-    for (const link of document.querySelectorAll('[data-search-navigation]')) {
-      if (link.getAttribute("href") !== url) link.setAttribute("href", url);
+  function showSection(url) {
+    const input = workspaceLocation();
+    if (!input || !sections.has(url.pathname)) return;
+
+    if (url.pathname !== "/") {
+      const [id, value] = url.pathname === "/downloads"
+        ? ["workspace-download-category", url.searchParams.get("category") ?? "active"]
+        : ["workspace-library-query", url.searchParams.get("q") ?? ""];
+      const target = document.getElementById(id);
+      target.value = value;
+      target.dispatchEvent(new Event("change"));
     }
-    const result = document.querySelector('[data-search-results][data-search-ready="true"]');
-    if (location.pathname !== "/" || !result) {
-      if (location.pathname !== "/") { pendingSearch = null; resetScroll = false; }
-      return;
-    }
-    const { searchProvider: provider, searchQuery: query, searchPages: pages } = result.dataset;
-    const identity = JSON.stringify([provider, query]);
-    if (pendingSearch && (identity !== pendingSearch || pages !== "1")) return;
-    const nextScroller = document.getElementById("search-results-scroll");
-    const entered = scroller !== nextScroller;
-    const changed = identity !== resultIdentity || pages !== lastPage;
-    if (changed || entered || resetScroll) {
-      if (scroller !== nextScroller) {
-        scroller = nextScroller;
-        scroller?.addEventListener("scroll", saveScroll, { passive: true });
-      }
-      if (entered && state.draftIdentity === identity && typeof state.draft === "string") {
-        const input = document.getElementById("search-query");
-        if (input && input.value !== state.draft) {
-          input.value = state.draft;
-          input.dispatchEvent(new Event("input", { bubbles: true }));
-        }
-      }
-      const top = !resetScroll && state.identity === identity ? Number(state.top) || 0 : 0;
-      if (scroller && (entered || resetScroll || identity !== resultIdentity)) scroller.scrollTop = top;
-      const params = new URLSearchParams({ provider, q: query, pages });
-      const resultUrl = "/?" + params.toString();
-      state = { ...state, url: resultUrl, identity, top: scroller?.scrollTop || 0 };
-      persist();
-      if (location.search !== "?" + params.toString()) history.replaceState(history.state, "", resultUrl);
-      resultIdentity = identity;
-      lastPage = pages;
-      resetScroll = false;
-      pendingSearch = null;
-      for (const link of document.querySelectorAll('[data-search-navigation]')) link.setAttribute("href", resultUrl);
+    input.value = url.pathname;
+    input.dispatchEvent(new Event("change"));
+    document.title = sections.get(url.pathname) + " · Tune Box";
+    for (const link of document.querySelectorAll("#primary-navigation [data-workspace-link]")) {
+      if (new URL(link.href).pathname === url.pathname) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
     }
   }
-  function schedule() {
-    cancelAnimationFrame(frame);
-    frame = requestAnimationFrame(sync);
-  }
-  document.addEventListener("input", (event) => {
-    if (event.target.id !== "search-query") return;
-    state.draft = event.target.value;
-    state.draftIdentity = resultIdentity;
-    persist();
+
+  document.addEventListener("click", event => {
+    if (event.defaultPrevented || event.button !== 0 ||
+        event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const link = event.target.closest?.("a[data-workspace-link]");
+    if (!link || link.target || !workspaceLocation()) return;
+    const url = new URL(link.href);
+    if (url.origin !== location.origin || !sections.has(url.pathname)) return;
+
+    event.preventDefault();
+    if (url.href === location.href) return;
+    history.pushState({ tuneBoxWorkspace: true }, "", url);
+    showSection(url);
   });
-  window.addEventListener("pagehide", saveScroll);
-  window.addEventListener("popstate", schedule);
-  new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true });
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", schedule, { once: true });
-  else schedule();
+
+  if (workspaceLocation()) {
+    history.replaceState({ tuneBoxWorkspace: true }, "");
+    history.scrollRestoration = "manual";
+  }
+  window.addEventListener("popstate", event => {
+    if (event.state?.tuneBoxWorkspace) showSection(new URL(location.href));
+  });
+
+  const address = new URL(location.href);
+  if (address.pathname !== "/") return;
+  const legacyProvider = address.searchParams.get("provider");
+  const legacyQuery = address.searchParams.get("q")?.trim();
+  for (const name of ["provider", "q", "pages"]) address.searchParams.delete(name);
+  if (address.href !== location.href) history.replaceState(history.state, "", address);
+
+  const form = document.getElementById("search-form");
+  if (!form || (!legacyProvider && !legacyQuery)) return;
+  let edited = false;
+  form.addEventListener("input", () => { edited = true; }, { once: true });
+  function submitLegacySearch() {
+    if (edited || location.href !== address.href) return;
+    const provider = form.elements.provider;
+    if (Array.from(provider.options).some(option => option.value === legacyProvider)) {
+      provider.value = legacyProvider;
+      provider.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    if (legacyQuery && !provider.disabled) {
+      const draft = form.elements.q;
+      draft.value = legacyQuery;
+      draft.dispatchEvent(new Event("input", { bubbles: true }));
+      form.requestSubmit();
+    }
+  }
+  if (document.readyState === "complete") submitLegacySearch();
+  else window.addEventListener("load", submitLegacySearch, { once: true });
 })();

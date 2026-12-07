@@ -1,6 +1,5 @@
 pub(crate) mod events;
 pub(crate) mod manager;
-pub(crate) mod procedure;
 pub(crate) mod repository;
 mod service;
 mod state;

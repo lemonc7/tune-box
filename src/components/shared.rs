@@ -8,13 +8,11 @@ use topcoat::{
     Result,
     context::Cx,
     router::href,
-    runtime::{link_attrs, prefetch_mode},
-    view::{View, attributes, component, view},
+    runtime::{Expr, link_attrs, prefetch_mode},
+    view::{Attributes, View, attributes, component, view},
 };
 pub(crate) fn page_error(error: crate::domain::error::ServiceError) -> String {
-    crate::web::error::ApiError::from(error)
-        .message()
-        .to_owned()
+    crate::web::ApiError::from(error).message().to_owned()
 }
 pub(crate) fn artists(values: &[String]) -> String {
     if values.is_empty() {
@@ -26,22 +24,53 @@ pub(crate) fn artists(values: &[String]) -> String {
 
 #[component]
 pub(crate) async fn empty_state(cx: &Cx, title: String, description: String) -> Result<impl View> {
+    Ok(view! { list_state(title: title, description: Some(description)) })
+}
+
+#[component]
+pub(crate) async fn loading_state(cx: &Cx, visible: Expr<bool>) -> Result<impl View> {
+    Ok(view! {
+        list_state(
+            title: "正在加载…".to_owned(),
+            loading: true,
+            attrs: attributes! { :hidden=$(!visible) }
+        )
+    })
+}
+
+#[component]
+async fn list_state(
+    cx: &Cx,
+    title: String,
+    #[default] description: Option<String>,
+    #[default] loading: bool,
+    #[default] attrs: Attributes,
+) -> Result<impl View> {
     Ok(view! {
         <div
             class="flex min-h-40 w-full min-w-0 flex-col items-center justify-center gap-4 rounded-xl border border-dashed border-border p-6 text-center"
             role="status"
+            (attrs)
         >
             <div
                 class="flex size-10 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground"
                 aria-hidden="true"
             >
-                app_icon(name: AppIcon::Inbox, size: 20)
+                if loading {
+                    spinner(size: 20, label: "正在加载".to_owned())
+                } else {
+                    app_icon(name: AppIcon::Inbox, size: 20)
+                }
             </div>
             <div class="flex max-w-sm flex-col items-center gap-2">
                 <h2 class="text-lg font-medium tracking-tight text-foreground">
                     (title)
                 </h2>
-                <p class="text-balance text-sm text-muted-foreground">(description)</p>
+                if let Some(description) = description {
+                    <p class="text-balance text-sm text-muted-foreground">
+                        (description)
+                    </p>
+                }
             </div>
         </div>
     })

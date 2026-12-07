@@ -11,16 +11,14 @@ customElements.define("tune-results", class extends HTMLElement {
     queueMicrotask(() => {
       this.queued = false;
       if (!this.isConnected) return;
-      const operation = this.closest("tune-operation");
-      const remaining = operation?.feedbackRemaining() || 0;
+      this.dispatchEvent(new Event("tune-results-rendered", { bubbles: true }));
       const deliver = () => {
-        if (!this.isConnected) return;
-        this.dispatchEvent(new CustomEvent(
+        this.dispatchEvent(new Event(
           this.dataset.error ? "tune-results-failed" : "tune-results-ready",
           { bubbles: true },
         ));
       };
-      // Keep brief operations visible without delaying data fetching/rendering.
+      const remaining = this.closest("tune-operation")?.feedbackRemaining() ?? 0;
       if (remaining > 0) this.readyTimer = setTimeout(deliver, remaining);
       else deliver();
     });
@@ -60,7 +58,7 @@ customElements.define("tune-operation", class extends HTMLElement {
     if (after !== "true") return;
     // A failed shard transport has no result markup to acknowledge completion.
     this.timeout = setTimeout(() => {
-      this.dispatchEvent(new CustomEvent("tune-operation-timeout"));
+      this.dispatchEvent(new Event("tune-operation-timeout"));
     }, Number(document.body.dataset.requestTimeoutMs) || 35000);
   }
   disconnectedCallback() { clearTimeout(this.timeout); }

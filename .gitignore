@@ -1,9 +1,7 @@
-/target
-/.workbuddy
-/.vscode
-tune.db
+target/
+.env
+data.db
+data.db-*
 config.toml
-!/.cargo/config.toml
 
-/data/
-/downloads/
+downloads/

@@ -152,23 +152,24 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) async fn fixture() -> (Service, Calls) {
+    pub(crate) async fn fixture() -> (Service, Calls, Repository) {
         let calls = Calls::default();
         let providers = HashMap::from([(
             "test".to_owned(),
             Box::new(SearchProvider(calls.clone())) as Box<dyn Provider>,
         )]);
-        let pool = db::connect_memory().await.unwrap();
+        let repository = Repository::new(db::connect_memory().await.unwrap());
         let client = reqwest::Client::new();
         (
             Service::new(
-                Repository::new(pool),
+                repository.clone(),
                 providers,
                 Downloader::new(client.clone(), std::env::temp_dir(), 1024),
                 client,
                 Embedder::new(Duration::from_secs(1)).unwrap(),
             ),
             calls,
+            repository,
         )
     }
     fn request(query: &str, page: i64, limit: i64) -> SearchRequest {
@@ -182,7 +183,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn caches_normalized_queries_but_separates_pages_and_limits() {
-        let (service, calls) = fixture().await;
+        let (service, calls, _) = fixture().await;
         let first = service.search(request(" song ", 1, 20)).await.unwrap();
         assert_eq!(first, service.search(request("song", 1, 20)).await.unwrap());
         service.search(request("song", 2, 20)).await.unwrap();
@@ -195,7 +196,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn does_not_cache_failures_or_forward_invalid_requests() {
-        let (service, calls) = fixture().await;
+        let (service, calls, _) = fixture().await;
         for _ in 0..2 {
             assert!(service.search(request("failure", 1, 20)).await.is_err());
         }

@@ -6,52 +6,53 @@ use crate::{
         shared::{empty_state, end_of_list, error_card, page_error},
     },
     domain::download::{DownloadCategory, DownloadEvent, DownloadPage},
-    web::{download_events, service, shutdown},
+    web::state,
 };
 use item::download_item;
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::broadcast::{Receiver, error::RecvError};
+use tokio_util::sync::CancellationToken;
 use topcoat::{
     Result,
     context::Cx,
     runtime::{Signal, connected, shard},
-    view::{View, component, emit, live, view},
+    view::{View, ViewExt, component, emit, live, view},
 };
 
-#[component]
-pub(crate) async fn download_attention_badge(cx: &Cx) -> Result<impl View> {
+#[shard]
+pub(crate) async fn download_attention_badge(cx: &Cx, active: bool) -> Result<impl View> {
+    if !active {
+        return Ok(view! {}.boxed());
+    }
     Ok(live! {
-        let mut changed = download_events(cx).subscribe();
-        'updates: loop {
-            let count = service(cx).count_attention_downloads().await.unwrap_or(0);
+        let state = state(cx);
+        let mut changed = state.download_events.subscribe();
+        loop {
+            let count = state.service.count_attention_downloads().await.unwrap_or(0);
             let token = emit! {
                 <span class=(attention_badge_class(count))>
                     (attention_badge(count))
                 </span>
             }?;
-            if !connected(cx) {
+            if !connected(cx)
+                || !wait_for_download_change(&mut changed, &state.shutdown).await {
                 break Ok(token);
             }
-            loop {
-                match tokio::select! {
-                    _ = shutdown(cx).cancelled() => break 'updates Ok(token),
-                    event = changed.recv() => event,
-                } {
-                    Ok(DownloadEvent::Changed { .. }) | Err(RecvError::Lagged(_)) => break,
-                    Ok(DownloadEvent::Progress { .. }) => {}
-                    Err(RecvError::Closed) => break 'updates Ok(token),
-                }
-            }
         }
-    })
+    }
+    .boxed())
 }
 
 #[shard]
 pub(crate) async fn download_list(
     cx: &Cx,
+    active: bool,
     category: String,
     visible_pages: Signal<usize>,
     revision: Signal<usize>,
 ) -> Result<impl View> {
+    if !active {
+        return Ok(view! {}.boxed());
+    }
     let request_revision = revision.get();
     let category = match category.as_str() {
         "attention" => DownloadCategory::Attention,
@@ -61,9 +62,11 @@ pub(crate) async fn download_list(
     let visible_items = visible_items(visible_pages.get());
 
     Ok(live! {
-        let mut changed = download_events(cx).subscribe();
-        'updates: loop {
-            let result = service(cx)
+        let state = state(cx);
+        let mut changed = state.download_events.subscribe();
+        loop {
+            let result = state
+                .service
                 .list_downloads_by_category(category, None, visible_items as i64)
                 .await
                 .map_err(page_error);
@@ -76,21 +79,29 @@ pub(crate) async fn download_list(
                     request_revision: request_revision
                 )
             }?;
-            if !connected(cx) {
+            if !connected(cx)
+                || !wait_for_download_change(&mut changed, &state.shutdown).await {
                 break Ok(token);
             }
-            loop {
-                match tokio::select! {
-                    _ = shutdown(cx).cancelled() => break 'updates Ok(token),
-                    event = changed.recv() => event,
-                } {
-                    Ok(DownloadEvent::Changed { .. }) | Err(RecvError::Lagged(_)) => break,
-                    Ok(DownloadEvent::Progress { .. }) => {}
-                    Err(RecvError::Closed) => break 'updates Ok(token),
-                }
-            }
         }
-    })
+    }
+    .boxed())
+}
+
+async fn wait_for_download_change(
+    events: &mut Receiver<DownloadEvent>,
+    shutdown: &CancellationToken,
+) -> bool {
+    loop {
+        match tokio::select! {
+            _ = shutdown.cancelled() => return false,
+            event = events.recv() => event,
+        } {
+            Ok(DownloadEvent::Changed { .. }) | Err(RecvError::Lagged(_)) => return true,
+            Ok(DownloadEvent::Progress { .. }) => {}
+            Err(RecvError::Closed) => return false,
+        }
+    }
 }
 
 #[component]

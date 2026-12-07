@@ -1,4 +1,5 @@
 use crate::{
+    app::library::delete_song,
     components::{
         presentation::format_bytes,
         shared::{artists, cover_image},
@@ -11,7 +12,7 @@ use crate::{
             icons::{AppIcon, app_icon},
         },
     },
-    domain::library::{Song, procedure::delete_song},
+    domain::library::Song,
 };
 use topcoat::{
     Result,

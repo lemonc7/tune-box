@@ -4,12 +4,12 @@ use crate::components::{
     shared::error_page,
     ui::icons::{AppIcon, app_icon},
 };
+use crate::web::state;
 use topcoat::{
     Result,
     asset::asset,
-    context::{Cx, context},
+    context::Cx,
     router::{Slot, StatusCode, error::NotFoundError, href},
-    runtime::{link_attrs, prefetch_mode},
     tailwind,
     view::{ViewExt, error_boundary, view},
 };
@@ -17,17 +17,11 @@ pub(in crate::app) async fn render<'a>(
     cx: &'a Cx,
     slot: Slot<'a>,
 ) -> Result<topcoat::view::BoxView<'a>> {
-    let request_timeout_ms = context::<std::time::Duration>(cx).as_millis() + 5000;
+    let request_timeout_ms = state(cx).request_timeout.as_millis() + 5000;
     let search_current = href!(home).is_current(cx);
     let downloads_current = href!(downloads::downloads).is_current(cx);
     let library_current = href!(library::library).is_current(cx);
-    let search_class = navigation_class(search_current);
-    let downloads_class = navigation_class(downloads_current);
-    let library_class = navigation_class(library_current);
-    let home_logo_attrs = link_attrs(cx, href!(home), prefetch_mode(cx));
-    let search_nav_attrs = link_attrs(cx, href!(home), prefetch_mode(cx));
-    let downloads_nav_attrs = link_attrs(cx, href!(downloads::downloads), prefetch_mode(cx));
-    let library_nav_attrs = link_attrs(cx, href!(library::library), prefetch_mode(cx));
+    let navigation_class = "flex h-8 items-center gap-2 rounded-lg px-3 text-sm font-medium text-muted-foreground no-underline transition-colors hover:bg-background hover:text-foreground aria-[current=page]:bg-background aria-[current=page]:text-primary aria-[current=page]:shadow-sm";
     Ok(view! {
         <!DOCTYPE html>
         <html lang="zh-CN">
@@ -56,8 +50,8 @@ pub(in crate::app) async fn render<'a>(
                             <a
                                 class="mr-3 flex items-center gap-2.5 font-semibold tracking-tight text-foreground no-underline sm:mr-8"
                                 aria-label="Tune Box 首页"
-                                data-search-navigation="true"
-                                (home_logo_attrs)
+                                data-workspace-link="true"
+                                href=(href!(home))
                             >
                                 <span
                                     class="flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-sm"
@@ -73,26 +67,28 @@ pub(in crate::app) async fn render<'a>(
                             >
                                 <a
                                     id="search-navigation"
-                                    data-search-navigation="true"
-                                    class=(search_class)
+                                    data-workspace-link="true"
+                                    class=(navigation_class)
                                     aria-current=(search_current.then_some("page"))
-                                    (search_nav_attrs)
+                                    href=(href!(home))
                                 >
                                     app_icon(name: AppIcon::Search, size: 16)
                                     <span class="hidden sm:inline">"搜索"</span>
                                 </a>
                                 <a
-                                    class=(downloads_class)
+                                    class=(navigation_class)
+                                    data-workspace-link="true"
                                     aria-current=(downloads_current.then_some("page"))
-                                    (downloads_nav_attrs)
+                                    href=(href!(downloads::downloads))
                                 >
                                     app_icon(name: AppIcon::Download, size: 16)
                                     <span class="hidden sm:inline">"下载"</span>
                                 </a>
                                 <a
-                                    class=(library_class)
+                                    class=(navigation_class)
+                                    data-workspace-link="true"
                                     aria-current=(library_current.then_some("page"))
-                                    (library_nav_attrs)
+                                    href=(href!(library::library))
                                 >
                                     app_icon(name: AppIcon::Library, size: 16)
                                     <span class="hidden sm:inline">"曲库"</span>
@@ -135,12 +131,4 @@ pub(in crate::app) async fn render<'a>(
         </html>
     }
     .boxed())
-}
-
-fn navigation_class(current: bool) -> &'static str {
-    if current {
-        "flex h-8 items-center gap-2 rounded-lg bg-background px-3 text-sm font-medium text-primary no-underline shadow-sm transition-colors hover:bg-background hover:text-primary"
-    } else {
-        "flex h-8 items-center gap-2 rounded-lg px-3 text-sm font-medium text-muted-foreground no-underline transition-colors hover:bg-background hover:text-foreground"
-    }
 }

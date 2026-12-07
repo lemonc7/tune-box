@@ -3,10 +3,9 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 use crate::{
     backend::Backend,
     config::{Config, load_config},
-    domain::Service,
-    domain::download::events::DownloadEvents,
-    domain::download::manager::{Manager, ManagerHandle},
+    domain::download::manager::Manager,
     domain::error::ServiceError,
+    web::AppState,
 };
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use subtle::ConstantTimeEq;
@@ -36,7 +35,14 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         download_events,
     } = Backend::new(&config).await?;
 
-    let result = serve(&config, service, manager, manager_handle, download_events).await;
+    let state = AppState {
+        service,
+        manager: manager_handle,
+        download_events,
+        request_timeout: Duration::from_secs(config.server.request_timeout),
+        shutdown: CancellationToken::new(),
+    };
+    let result = serve(&config, manager, state).await;
 
     tracing::info!("正在关闭数据库连接池");
     pool.close().await;
@@ -49,14 +55,13 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
 async fn serve(
     config: &Config,
-    service: Arc<Service>,
     manager: Manager,
-    manager_handle: ManagerHandle,
-    download_events: DownloadEvents,
+    state: AppState,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let shutdown = CancellationToken::new();
+    let shutdown = state.shutdown.clone();
+    let manager_handle = state.manager.clone();
+    let request_timeout = state.request_timeout;
 
-    let request_timeout = Duration::from_secs(config.server.request_timeout);
     let http_layers = ServiceBuilder::new()
         .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
         .layer(
@@ -85,20 +90,14 @@ async fn serve(
         ))
         .layer(CatchPanicLayer::new());
 
-    let router = crate::app::router_builder(
-        service,
-        manager_handle.clone(),
-        download_events,
-        request_timeout,
-        shutdown.clone(),
-    )
-    .layer(TowerLayer::new(TimeoutLayer::with_status_code(
-        StatusCode::GATEWAY_TIMEOUT,
-        request_timeout,
-    )))
-    .layer(mcp_auth_layer(&config.server.mcp_token))
-    .layer(TowerLayer::new(http_layers))
-    .build();
+    let router = crate::app::router_builder(state)
+        .layer(TowerLayer::new(TimeoutLayer::with_status_code(
+            StatusCode::GATEWAY_TIMEOUT,
+            request_timeout,
+        )))
+        .layer(mcp_auth_layer(&config.server.mcp_token))
+        .layer(TowerLayer::new(http_layers))
+        .build();
 
     let address = server_address(config.server.port)?;
     let listener = TcpListener::bind(address).await?;

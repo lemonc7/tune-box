@@ -1,5 +1,8 @@
 use crate::{
-    app::api::preview::{PreviewRequest, stream_preview},
+    app::{
+        api::preview::{PreviewRequest, stream_preview},
+        downloads::create_download,
+    },
     components::{
         shared::{action_button, artists, cover_image},
         ui::{
@@ -7,10 +10,7 @@ use crate::{
             icons::{AppIcon, app_icon},
         },
     },
-    domain::{
-        download::{CreateDownloadRequest, procedure::create_download},
-        music::Track,
-    },
+    domain::{download::CreateDownloadRequest, music::Track},
 };
 use topcoat::{
     Result,

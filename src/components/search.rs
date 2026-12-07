@@ -2,34 +2,38 @@ mod track;
 
 use crate::{
     components::{
-        pagination::{MAX_ITEMS, PAGE_SIZE, more_trigger, visible_items},
+        pagination::{MAX_ITEMS, MAX_PAGES, PAGE_SIZE, pagination_trigger, visible_items},
         shared::{empty_state, end_of_list, error_card, page_error},
     },
-    domain::{Service, error::ServiceError, music::SearchRequest},
-    web::service,
+    domain::{
+        Service,
+        error::ServiceError,
+        music::{MusicResult, SearchRequest, Track},
+    },
+    web::state,
 };
 use std::collections::HashSet;
 use topcoat::{
     Result,
     context::Cx,
-    runtime::{Signal, shard},
-    view::{View, ViewExt, component, view},
+    runtime::{Signal, shard, signal},
+    view::{BoxView, View, ViewExt, component, view},
 };
 use track::track_item;
+
+type TrackKey = (String, String);
 
 #[shard]
 pub(crate) async fn search_results(
     cx: &Cx,
     provider: Signal<String>,
     query: Signal<String>,
-    visible_pages: Signal<usize>,
     revision: Signal<usize>,
 ) -> Result<impl View> {
     let _ = cx;
     let request_revision = revision.get();
     let provider_value = provider.get();
     let query_value = query.get().trim().to_owned();
-    let visible_items = visible_items(visible_pages.get());
     if query_value.is_empty() {
         return Ok(view! {
             <tune-results
@@ -47,14 +51,10 @@ pub(crate) async fn search_results(
         .boxed());
     }
 
-    // Keep the existing results mounted while the next shard response is pending.
-    // A suspense fallback here removes the scroll container on every appended page.
     Ok(view! {
         search_result_content(
             provider: provider_value,
             query: query_value,
-            visible_items: visible_items,
-            visible_pages: visible_pages,
             request_revision: request_revision
         )
     }
@@ -66,36 +66,28 @@ async fn search_result_content(
     cx: &Cx,
     provider: String,
     query: String,
-    visible_items: usize,
-    visible_pages: Signal<usize>,
     request_revision: usize,
 ) -> Result<impl View> {
-    let result = load_search_results(service(cx), &provider, &query, visible_items)
+    let result = fetch_search_page(&state(cx).service, &provider, &query, 1)
         .await
         .map_err(page_error);
     let (result, error) = match result {
-        Ok(result) => (Some(result), None),
+        Ok(mut result) => {
+            retain_new_tracks(&mut result.tracks, &mut HashSet::new());
+            (Some(result), None)
+        }
         Err(error) => (None, Some(error)),
     };
-
     Ok(view! {
         <tune-results
             class="flex min-h-0 flex-1 flex-col"
-            data-request=(format!(
-                "{request_revision}:{visible_items}:{provider}:{query}",
-            ))
+            data-request=(format!("{request_revision}:{provider}:{query}"))
             data-error=(error.clone().unwrap_or_default())
-            data-search-results="true"
-            data-search-provider=(provider)
-            data-search-query=(query)
-            data-search-pages=(visible_items / PAGE_SIZE as usize)
-            data-search-ready=(if result.is_some() { "true" } else { "false" })
         >
             if let Some(error) = error {
                 error_card(title: "搜索失败".to_owned(), description: error)
             }
             if let Some(result) = result {
-                let loaded_count = result.tracks.len();
                 if result.tracks.is_empty() {
                     empty_state(
                         title: "没有找到结果".to_owned(),
@@ -119,24 +111,19 @@ async fn search_result_content(
                         data-scroll-region="true"
                         class="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1"
                     >
-                        <div class="divide-y divide-border">
-                            #[key(format!("{}:{}", track.provider, track.id))]
-                            for track in result.tracks {
-                                track_item(track: track)
-                            }
-                            if loaded_count < result.total && visible_items < MAX_ITEMS {
-                                more_trigger(visible_pages: visible_pages)
-                            } else if loaded_count < result.total {
-                                <p
-                                    class="border-t border-border py-4 text-center text-xs text-muted-foreground"
-                                >
-                                    "已显示前 "
-                                    (MAX_ITEMS)
-                                    " 首结果"
-                                </p>
-                            } else {
-                                end_of_list()
-                            }
+                        let seen = result.tracks.iter().map(track_key).collect();
+                        search_rows(tracks: result.tracks)
+                        <div
+                            id=(format!("search-tail-{request_revision}"))
+                            class="contents"
+                        >
+                            search_tail(
+                                provider: provider,
+                                query: query,
+                                page: 1,
+                                total: result.total,
+                                seen: seen
+                            )
                         </div>
                     </div>
                 }
@@ -146,57 +133,134 @@ async fn search_result_content(
     .boxed())
 }
 
-async fn load_search_results(
+#[component]
+async fn search_rows(cx: &Cx, tracks: Vec<Track>) -> Result<impl View> {
+    Ok(view! {
+        <div class="divide-y divide-border">
+            #[key(track_key(&track))]
+            for track in tracks {
+                track_item(track: track)
+            }
+        </div>
+    })
+}
+
+#[component]
+async fn search_tail(
+    cx: &Cx,
+    provider: String,
+    query: String,
+    page: usize,
+    total: usize,
+    seen: Vec<TrackKey>,
+) -> Result<BoxView<'_>> {
+    Ok(view! {
+        if seen.len() >= total {
+            end_of_list()
+        } else if page >= MAX_PAGES {
+            <p
+                class="border-t border-border py-4 text-center text-xs text-muted-foreground"
+            >
+                "已显示前 "
+                (MAX_ITEMS)
+                " 首结果"
+            </p>
+        } else {
+            search_page(
+                provider: provider,
+                query: query,
+                page: page + 1,
+                total: total,
+                seen: seen
+            )
+        }
+    }
+    .boxed())
+}
+
+// Each request owns only the tail after the already rendered rows.
+#[shard]
+async fn search_page(
+    cx: &Cx,
+    provider: String,
+    query: String,
+    page: usize,
+    total: usize,
+    seen: Vec<TrackKey>,
+) -> Result<BoxView<'_>> {
+    let retry = signal(cx, || 0usize);
+    let attempt = retry.get();
+    if !(2..=MAX_PAGES).contains(&page) || seen.len() > visible_items(page - 1) {
+        return Ok(view! { end_of_list() }.boxed());
+    }
+    if attempt == 0 {
+        return Ok(view! {
+            pagination_trigger(
+                request: format!("{page}:{attempt}"),
+                counter: retry,
+                failed: false
+            )
+        }
+        .boxed());
+    }
+
+    let Ok(next) = fetch_search_page(&state(cx).service, &provider, &query, page).await else {
+        return Ok(view! {
+            pagination_trigger(
+                request: format!("{page}:{attempt}"),
+                counter: retry,
+                failed: true
+            )
+        }
+        .boxed());
+    };
+
+    let mut keys: HashSet<_> = seen.iter().cloned().collect();
+    let mut tracks = next.tracks;
+    retain_new_tracks(&mut tracks, &mut keys);
+    if tracks.is_empty() {
+        return Ok(view! { end_of_list() }.boxed());
+    }
+    let mut seen = seen;
+    seen.extend(tracks.iter().map(track_key));
+
+    Ok(view! {
+        <div class="border-t border-border">search_rows(tracks: tracks)</div>
+        search_tail(
+            provider: provider,
+            query: query,
+            page: page,
+            total: total,
+            seen: seen
+        )
+    }
+    .boxed())
+}
+
+fn track_key(track: &Track) -> TrackKey {
+    (track.provider.clone(), track.id.clone())
+}
+
+fn retain_new_tracks(tracks: &mut Vec<Track>, seen: &mut HashSet<TrackKey>) {
+    tracks.retain(|track| seen.insert(track_key(track)));
+}
+
+async fn fetch_search_page(
     service: &Service,
     provider: &str,
     query: &str,
-    visible_items: usize,
-) -> std::result::Result<crate::domain::music::MusicResult, ServiceError> {
-    let visible_items = visible_items.clamp(PAGE_SIZE as usize, MAX_ITEMS);
-    let page_count = visible_items.div_ceil(PAGE_SIZE as usize);
-    let mut combined = service
+    page: usize,
+) -> std::result::Result<MusicResult, ServiceError> {
+    let mut result = service
         .search(SearchRequest {
             provider: provider.to_owned(),
             query: query.to_owned(),
-            page: 1,
+            page: page as i64,
             limit: PAGE_SIZE,
         })
         .await?;
-    let mut seen = combined
-        .tracks
-        .iter()
-        .map(|track| (track.provider.clone(), track.id.clone()))
-        .collect::<HashSet<_>>();
-    for page in 2..=page_count {
-        if combined.tracks.len() >= combined.total {
-            break;
-        }
-        let next = service
-            .search(SearchRequest {
-                provider: provider.to_owned(),
-                query: query.to_owned(),
-                page: page as i64,
-                limit: PAGE_SIZE,
-            })
-            .await?;
-        if next.tracks.is_empty() {
-            combined.total = combined.tracks.len();
-            break;
-        }
-        let before = combined.tracks.len();
-        combined.tracks.extend(
-            next.tracks
-                .into_iter()
-                .filter(|track| seen.insert((track.provider.clone(), track.id.clone()))),
-        );
-        if combined.tracks.len() == before {
-            combined.total = combined.tracks.len();
-            break;
-        }
-    }
-    combined.tracks.truncate(visible_items);
-    combined.limit = visible_items as i64;
-    Ok(combined)
+    result.tracks.truncate(PAGE_SIZE as usize);
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -204,19 +268,20 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn growing_and_restoring_search_only_fetches_missing_pages() {
-        let (service, calls) = crate::domain::music::service::tests::fixture().await;
-        let first = load_search_results(&service, "test", "song", 20)
+    async fn search_pages_are_fetched_and_cached_individually() {
+        let (service, calls, _) = crate::domain::music::service::tests::fixture().await;
+        let first = fetch_search_page(&service, "test", "song", 1)
             .await
             .unwrap();
-        let second = load_search_results(&service, "test", "song", 40)
+        let second = fetch_search_page(&service, "test", "song", 2)
             .await
             .unwrap();
-        assert_eq!(first.tracks, second.tracks[..20]);
-        assert_eq!(second.tracks.len(), 40);
+        assert_ne!(first.tracks, second.tracks);
+        assert_eq!(second.tracks.len(), 20);
+        assert_eq!(second.page, 2);
         assert_eq!(
             second,
-            load_search_results(&service, "test", "song", 40)
+            fetch_search_page(&service, "test", "song", 2)
                 .await
                 .unwrap()
         );
@@ -224,14 +289,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stops_when_upstream_returns_empty_or_duplicate_pages() {
-        let (service, calls) = crate::domain::music::service::tests::fixture().await;
+    async fn empty_or_duplicate_pages_have_no_new_tracks() {
+        let (service, calls, _) = crate::domain::music::service::tests::fixture().await;
         for query in ["empty", "duplicate"] {
-            let result = load_search_results(&service, "test", query, 500)
+            let first = fetch_search_page(&service, "test", query, 1).await.unwrap();
+            let mut seen = first.tracks.iter().map(track_key).collect();
+            let mut next = fetch_search_page(&service, "test", query, 2)
                 .await
-                .unwrap();
-            assert_eq!(result.tracks.len(), 20);
-            assert_eq!(result.total, 20);
+                .unwrap()
+                .tracks;
+            retain_new_tracks(&mut next, &mut seen);
+            assert!(next.is_empty());
         }
         assert_eq!(calls.lock().unwrap().len(), 4);
     }

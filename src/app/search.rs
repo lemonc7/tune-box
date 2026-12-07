@@ -1,7 +1,6 @@
 use super::home;
 use crate::{
     components::{
-        pagination::MAX_PAGES,
         search::search_results,
         shared::{action_button, action_status},
         ui::{
@@ -9,40 +8,27 @@ use crate::{
             select::select,
         },
     },
-    web::service,
+    web::state,
 };
-use serde::Serialize;
 use topcoat::{
     Result,
     context::Cx,
-    router::{href, query_params},
+    router::href,
     runtime::{Event, signal},
-    view::{View, attributes, view},
+    view::{View, attributes, component, view},
 };
 
-#[topcoat::router::query_params(error = bad_request)]
-#[derive(Serialize)]
-struct SearchPageQuery {
-    provider: Option<String>,
-    #[serde(rename = "q")]
-    query: Option<String>,
-    pages: Option<usize>,
-}
-
-pub(super) async fn render(cx: &Cx) -> Result<impl View> {
-    let providers = service(cx).providers();
-    let page_query = query_params::<SearchPageQuery>(cx)?;
-    let query = page_query
-        .query
-        .as_deref()
-        .unwrap_or_default()
-        .trim()
-        .to_owned();
-    let selected_provider = select_provider(&providers, page_query.provider.as_deref());
+#[component]
+pub(super) async fn panel(cx: &Cx) -> Result<impl View> {
+    let providers = state(cx).service.providers();
+    let selected_provider = providers
+        .iter()
+        .find(|provider| provider.as_str() == "netease")
+        .or_else(|| providers.first())
+        .cloned();
     let provider = signal(cx, || selected_provider.clone().unwrap_or_default());
-    let draft = signal(cx, || query.clone());
-    let submitted = signal(cx, || query);
-    let visible_pages = signal(cx, || page_query.pages.unwrap_or(1).clamp(1, MAX_PAGES));
+    let draft = signal(cx, String::new);
+    let submitted = signal(cx, String::new);
 
     let busy = signal(cx, || false);
     let message = signal(cx, String::new);
@@ -90,7 +76,6 @@ pub(super) async fn render(cx: &Cx) -> Result<impl View> {
                         }
                         busy.set(true);
                         message.set("".to_owned());
-                        visible_pages.set(1);
                         submitted_provider.set(provider.get());
                         submitted.set(draft.get().trim().to_owned());
                         revision.increment();
@@ -103,7 +88,7 @@ pub(super) async fn render(cx: &Cx) -> Result<impl View> {
                     select(
                         attrs: attributes! {
                             id="search-provider"
-                            class="w-full sm:w-auto"
+                            class="w-full sm:w-auto sm:min-w-32 sm:shrink-0"
                             name="provider"
                             required=(true)
                             disabled=(disabled)
@@ -150,26 +135,9 @@ pub(super) async fn render(cx: &Cx) -> Result<impl View> {
                 search_results(
                     provider: submitted_provider,
                     query: submitted,
-                    visible_pages: visible_pages,
                     revision: revision
                 )
             </div>
         </tune-operation>
     })
-}
-
-fn select_provider(providers: &[String], requested: Option<&str>) -> Option<String> {
-    requested
-        .and_then(|requested| {
-            providers
-                .iter()
-                .find(|provider| provider.as_str() == requested)
-        })
-        .or_else(|| {
-            providers
-                .iter()
-                .find(|provider| provider.as_str() == "netease")
-        })
-        .or_else(|| providers.first())
-        .cloned()
 }

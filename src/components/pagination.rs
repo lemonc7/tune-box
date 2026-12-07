@@ -19,9 +19,26 @@ pub(crate) fn visible_items(pages: usize) -> usize {
 pub(crate) async fn more_trigger(cx: &Cx, visible_pages: Signal<usize>) -> Result<impl View> {
     let page = visible_pages.get_untracked();
     Ok(view! {
+        pagination_trigger(
+            request: page.to_string(),
+            counter: visible_pages,
+            failed: false
+        )
+    })
+}
+
+#[component]
+pub(crate) async fn pagination_trigger(
+    cx: &Cx,
+    request: String,
+    counter: Signal<usize>,
+    failed: bool,
+) -> Result<impl View> {
+    Ok(view! {
         <tune-pagination
             class="flex items-center justify-center border-t border-border py-4"
-            data-page=(page)
+            data-request=(request)
+            data-failed=(failed.then_some("true"))
         >
             button(
                 variant: ButtonVariant::Ghost,
@@ -29,9 +46,9 @@ pub(crate) async fn more_trigger(cx: &Cx, visible_pages: Signal<usize>) -> Resul
                 attrs: attributes! {
                     type="button"
                     class="text-xs text-muted-foreground"
-                    @click=$(|_event: Event| visible_pages.increment())
+                    @click=$(|_event: Event| counter.increment())
                 },
-                "加载更多"
+                (if failed { "加载失败，点击重试" } else { "加载更多" })
             )
         </tune-pagination>
     })
