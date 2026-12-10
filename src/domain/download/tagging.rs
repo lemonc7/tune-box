@@ -198,7 +198,17 @@ impl Embedder {
         }
 
         let url = Url::parse(cover_url).map_err(|_| TagError::InvalidCoverUrl)?;
-        validate_public_url(&url, self.dns_timeout)
+        match self.fetch_cover_bytes(&url).await {
+            Err(TagError::CoverTooLarge) => {
+                let thumbnail = netease_cover_thumbnail(&url).ok_or(TagError::CoverTooLarge)?;
+                self.fetch_cover_bytes(&thumbnail).await.map(Some)
+            }
+            result => result.map(Some),
+        }
+    }
+
+    async fn fetch_cover_bytes(&self, url: &Url) -> Result<Vec<u8>, TagError> {
+        validate_public_url(url, self.dns_timeout)
             .await
             .map_err(|error| match error {
                 NetError::NotPublicAddress => TagError::InvalidCoverUrl,
@@ -213,7 +223,7 @@ impl Embedder {
 
         let content_length = resp.content_length();
         if content_length.is_some_and(|length| length > MAX_COVER_BYTES as u64) {
-            return Err(TagError::CoverSizeInvalid);
+            return Err(TagError::CoverTooLarge);
         }
 
         // 起始容量固定，不按远端声明的 Content-Length 预分配：那个值由对端控制，
@@ -224,15 +234,15 @@ impl Embedder {
         while let Some(chunk) = stream.next().await {
             let chunk = chunk?;
             if data.len() + chunk.len() > MAX_COVER_BYTES {
-                return Err(TagError::CoverSizeInvalid);
+                return Err(TagError::CoverTooLarge);
             }
             data.extend_from_slice(&chunk);
         }
         if data.is_empty() {
-            return Err(TagError::CoverSizeInvalid);
+            return Err(TagError::CoverEmpty);
         }
 
-        Ok(Some(data))
+        Ok(data)
     }
 
     pub async fn read_flac_metadata(path: impl AsRef<Path>) -> Result<FlacInfo, TagError> {
@@ -257,6 +267,21 @@ impl Embedder {
 
         Ok(info)
     }
+}
+
+fn netease_cover_thumbnail(url: &Url) -> Option<Url> {
+    let host = url.domain()?;
+    if host != "music.126.net" && !host.ends_with(".music.126.net") {
+        return None;
+    }
+
+    let mut thumbnail = url.clone();
+    thumbnail
+        .query_pairs_mut()
+        .clear()
+        .extend_pairs(url.query_pairs().filter(|(key, _)| key != "param"))
+        .append_pair("param", "500y500");
+    (thumbnail != *url).then_some(thumbnail)
 }
 
 fn seek_to_flac_for_probe(file: &mut File) -> io::Result<()> {
@@ -545,6 +570,33 @@ mod tests {
             artists_from_tag(&tag),
             ["artist one; artist two", "artist three"]
         );
+    }
+
+    #[test]
+    fn resizes_only_netease_cover_urls() {
+        let original =
+            Url::parse("https://p2.music.126.net/Ezo6K3rPFowvnkDtxf-w6Q==/109951172321459335.jpg")
+                .unwrap();
+        let expected = format!("{original}?param=500y500");
+        let thumbnail = netease_cover_thumbnail(&original).unwrap();
+        assert_eq!(thumbnail.as_str(), expected);
+        assert!(netease_cover_thumbnail(&thumbnail).is_none());
+
+        let mut original = original;
+        original.set_query(Some("image=1&param=1200y1200"));
+        assert_eq!(
+            netease_cover_thumbnail(&original).unwrap().query(),
+            Some("image=1&param=500y500")
+        );
+
+        for host in [
+            "img3.kuwo.cn",
+            "music.126.net.example.com",
+            "notmusic.126.net",
+        ] {
+            let url = Url::parse(&format!("https://{host}/cover.jpg")).unwrap();
+            assert!(netease_cover_thumbnail(&url).is_none());
+        }
     }
 
     #[test]

@@ -76,8 +76,10 @@ pub enum TagError {
     Http(#[from] reqwest::Error),
     #[error("请求封面图响应错误: {0}")]
     HttpStatus(reqwest::StatusCode),
-    #[error("封面图为空或超过大小限制")]
-    CoverSizeInvalid,
+    #[error("封面图为空")]
+    CoverEmpty,
+    #[error("封面图超过大小限制")]
+    CoverTooLarge,
     #[error("不支持的封面图格式")]
     UnsupportedCoverFormat,
     #[error("IO错误: {0}")]
