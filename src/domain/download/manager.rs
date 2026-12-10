@@ -17,7 +17,7 @@ use crate::{
     domain::error::{ManagerError, ServiceError},
 };
 
-type CommandReply = oneshot::Sender<Result<bool, sqlx::Error>>;
+type CommandReply = oneshot::Sender<Result<bool, ManagerError>>;
 
 enum ManagerCommand {
     Wake,
@@ -25,6 +25,7 @@ enum ManagerCommand {
     Resume { id: i64, reply: CommandReply },
     Retry { id: i64, reply: CommandReply },
     Cancel { id: i64, reply: CommandReply },
+    Delete { id: i64, reply: CommandReply },
 }
 
 pub struct Manager {
@@ -133,16 +134,16 @@ impl Manager {
                                 token.cancel();
                             }
                             // 把数据库处理结果返回调用方，忽略错误，因为调用方可能已经断开
-                            let _ = reply.send(result);
+                            let _ = reply.send(result.map_err(ManagerError::from));
                         }
                         Some(ManagerCommand::Resume { id, reply }) => {
                             // 恢复下载，不用做其它动作，下一轮循环会处理
                             let result = self.repository.resume_download(id).await;
-                            let _ = reply.send(result);
+                            let _ = reply.send(result.map_err(ManagerError::from));
                         }
                         Some(ManagerCommand::Retry { id, reply }) => {
                             let result = self.repository.retry_download(id).await;
-                            let _ = reply.send(result);
+                            let _ = reply.send(result.map_err(ManagerError::from));
                         }
                         Some(ManagerCommand::Cancel { id, reply }) => {
                             let result = self.repository.cancel_download(id).await;
@@ -155,6 +156,17 @@ impl Manager {
                                     self.cleanup_cancelled(id).await;
                                 }
                             }
+                            let _ = reply.send(result.map_err(ManagerError::from));
+                        }
+                        Some(ManagerCommand::Delete { id, reply }) => {
+                            let result = if running_tokens.contains_key(&id) {
+                                Ok(false)
+                            } else {
+                                self.service.delete_download(id).await.map_err(|error| match error {
+                                    ServiceError::Database(error) => ManagerError::Database(error),
+                                    error => ManagerError::DeleteDownload(error),
+                                })
+                            };
                             let _ = reply.send(result);
                         }
                         None => {
@@ -297,11 +309,12 @@ fn cancel_running(running_tokens: &HashMap<i64, CancellationToken>) {
 
 impl ManagerHandle {
     // 新任务已经写入数据库时调用，用命令通道立即唤醒 Manager。
-    pub async fn wake(&self) -> Result<(), ManagerError> {
-        self.command_tx
-            .send(ManagerCommand::Wake)
-            .await
-            .map_err(|_| ManagerError::ManagerStopped)
+    pub fn wake(&self) {
+        if let Err(mpsc::error::TrySendError::Closed(_)) =
+            self.command_tx.try_send(ManagerCommand::Wake)
+        {
+            tracing::warn!("任务已入队，下载管理器已停止");
+        }
     }
 
     pub async fn pause(&self, id: i64) -> Result<bool, ManagerError> {
@@ -324,6 +337,11 @@ impl ManagerHandle {
             .await
     }
 
+    pub async fn delete(&self, id: i64) -> Result<bool, ManagerError> {
+        self.request(|reply| ManagerCommand::Delete { id, reply })
+            .await
+    }
+
     async fn request(
         &self,
         command: impl FnOnce(CommandReply) -> ManagerCommand,
@@ -333,10 +351,7 @@ impl ManagerHandle {
             .send(command(reply_tx))
             .await
             .map_err(|_| ManagerError::ManagerStopped)?;
-        reply_rx
-            .await
-            .map_err(|_| ManagerError::ManagerStopped)?
-            .map_err(Into::into)
+        reply_rx.await.map_err(|_| ManagerError::ManagerStopped)?
     }
 
     // Shutdown must bypass the bounded command queue, even if it is full.
@@ -359,14 +374,16 @@ mod tests {
         domain::download::transfer::Downloader, domain::error::ServiceError,
     };
 
-    async fn fixture() -> (Manager, ManagerHandle, db::Repository) {
+    async fn fixture(
+        directory: impl Into<std::path::PathBuf>,
+    ) -> (Manager, ManagerHandle, db::Repository) {
         let pool = db::connect_memory().await.unwrap();
         let repository = db::Repository::new(pool);
         let client = reqwest::Client::new();
         let service = Arc::new(Service::new(
             repository.clone(),
             HashMap::new(),
-            Downloader::new(client, std::env::temp_dir(), 1024),
+            Downloader::new(client, directory, 1024),
             reqwest::Client::new(),
             Embedder::new(Duration::from_secs(30)).unwrap(),
         ));
@@ -391,7 +408,7 @@ mod tests {
     async fn resume_and_retry_schedule_workers_without_an_extra_wake() {
         use crate::domain::download::Status;
 
-        let (mut manager, handle, repository) = fixture().await;
+        let (mut manager, handle, repository) = fixture(std::env::temp_dir()).await;
         manager.poll_interval = Duration::from_secs(3600);
         let resumed = repository
             .add_download("missing", "1", &metadata())
@@ -441,7 +458,7 @@ mod tests {
 
     #[tokio::test]
     async fn shutdown_bypasses_a_full_command_queue() {
-        let (manager, handle, _) = fixture().await;
+        let (manager, handle, _) = fixture(std::env::temp_dir()).await;
         for _ in 0..handle.command_tx.max_capacity() {
             handle.command_tx.try_send(ManagerCommand::Wake).unwrap();
         }
@@ -454,8 +471,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn delete_keeps_the_record_when_temporary_file_cleanup_fails() {
+        let directory = tempfile::tempdir().unwrap();
+        let (manager, handle, repository) = fixture(directory.path()).await;
+        let id = repository
+            .add_download("missing", "1", &metadata())
+            .await
+            .unwrap()
+            .unwrap();
+        repository.cancel_download(id).await.unwrap();
+        let temporary = directory.path().join(format!(".download-{id}.part"));
+        tokio::fs::create_dir(&temporary).await.unwrap();
+        let task = tokio::spawn(manager.run());
+
+        assert!(matches!(
+            handle.delete(id).await,
+            Err(crate::domain::error::ManagerError::DeleteDownload(_))
+        ));
+        assert!(repository.get_download(id).await.unwrap().is_some());
+        tokio::fs::remove_dir(&temporary).await.unwrap();
+        tokio::fs::write(&temporary, b"partial").await.unwrap();
+        assert!(handle.delete(id).await.unwrap());
+        assert!(repository.get_download(id).await.unwrap().is_none());
+        assert!(!temporary.exists());
+
+        handle.shutdown();
+        task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
     async fn fill_workers_does_not_spawn_a_second_worker_for_the_same_task() {
-        let (manager, _handle, repository) = fixture().await;
+        let (manager, _handle, repository) = fixture(std::env::temp_dir()).await;
         let metadata = metadata();
         let running_id = repository
             .add_download("kuwo", "1", &metadata)

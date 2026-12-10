@@ -127,10 +127,7 @@ impl MusicMcp {
             .await
             .map_err(|error| error.to_string())?;
         if let Some(id) = id {
-            self.manager
-                .wake()
-                .await
-                .map_err(|error| error.to_string())?;
+            self.manager.wake();
             tracing::info!(task_id = id, "MCP 已将下载任务加入队列");
             Ok(format!("下载任务 {id} 已加入队列"))
         } else {
@@ -262,8 +259,8 @@ impl MusicMcp {
         Parameters(args): Parameters<TaskArgs>,
     ) -> Result<String, String> {
         let deleted = self
-            .service
-            .delete_download(args.id)
+            .manager
+            .delete(args.id)
             .await
             .map_err(|error| error.to_string())?;
         if deleted {

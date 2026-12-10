@@ -53,17 +53,14 @@ mod tests {
     use axum::http::{Method, Request, header};
     use std::time::Duration;
     use tokio_util::sync::CancellationToken;
-    use topcoat::{
-        router::{Body, Route, StatusCode, to_bytes},
-        runtime::{Arguments, Surrogated},
-    };
+    use topcoat::router::{Body, Route, StatusCode, to_bytes};
 
     use super::{
-        downloads::{change_download, create_download},
+        downloads::create_download,
         library::{delete_song, sync_library},
     };
     use crate::{
-        components::{downloads::download_list, library::library_list, search::search_results},
+        components::{library::library_list, search::search_results},
         domain::{download::manager::Manager, music::MusicResult},
     };
 
@@ -91,10 +88,11 @@ mod tests {
             "/api/preview",
             "/api/providers",
             "/api/search",
-            download_list.path().as_str(),
+            "/api/downloads",
+            "/api/downloads/events",
+            "/api/downloads/actions",
             library_list.path().as_str(),
             search_results.path().as_str(),
-            change_download.path().as_str(),
             create_download.path().as_str(),
             delete_song.path().as_str(),
             sync_library.path().as_str(),
@@ -170,19 +168,28 @@ mod tests {
             "application/json"
         );
 
-        let arguments = Arguments((1_i64, "unsupported".to_owned()).into_surrogate());
         let request = Request::builder()
-            .method(Method::POST)
-            .uri(change_download.path().as_str())
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(serde_json::to_vec(&arguments).unwrap()))
+            .uri("/api/downloads?category=history")
+            .body(Body::empty())
             .unwrap();
         let response = router.handle(request).await;
         assert_eq!(response.status(), StatusCode::OK);
         let body = to_bytes(response.into_body(), 1024).await.unwrap();
+        let snapshot: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(
-            serde_json::from_slice::<String>(&body).unwrap(),
-            "不支持的下载任务操作"
+            snapshot,
+            serde_json::json!({
+                "tasks": [], "next_cursor": null, "attention_count": 0
+            })
         );
+
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/api/downloads/actions")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"id":1,"action":"unsupported"}"#))
+            .unwrap();
+        let response = router.handle(request).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 }

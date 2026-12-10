@@ -101,7 +101,10 @@ impl From<ManagerError> for ApiError {
         tracing::error!(?error, "下载管理器请求失败");
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
-            message: "下载管理器错误".to_owned(),
+            message: match error {
+                ManagerError::DeleteDownload(_) => error.to_string(),
+                _ => "下载管理器错误".to_owned(),
+            },
         }
     }
 }

@@ -36,6 +36,34 @@ pub enum DownloadCategory {
     History,
 }
 
+#[derive(Debug, Serialize)]
+pub(crate) struct DownloadSnapshot {
+    pub tasks: Vec<DownloadTask>,
+    pub next_cursor: Option<DownloadCursor>,
+    pub attention_count: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct DownloadCursor {
+    pub sort_time: String,
+    pub id: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct DownloadTask {
+    pub id: i64,
+    pub provider: String,
+    pub metadata: Metadata,
+    pub status: Status,
+    pub downloaded_bytes: i64,
+    pub total_bytes: Option<i64>,
+    pub next_retry_at: Option<i64>,
+    pub retry_count: i64,
+    pub reuse_audio: bool,
+    pub error_message: Option<String>,
+    pub actions: Vec<DownloadAction>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Download {
     pub id: i64,
@@ -63,6 +91,35 @@ pub enum DownloadAction {
     Cancel,
     Retry,
     Delete,
+}
+
+impl DownloadAction {
+    pub const ALL: [Self; 5] = [
+        Self::Pause,
+        Self::Resume,
+        Self::Cancel,
+        Self::Retry,
+        Self::Delete,
+    ];
+
+    pub fn allows(self, status: Status) -> bool {
+        match self {
+            Self::Pause => matches!(
+                status,
+                Status::Pending | Status::Resolving | Status::Downloading
+            ),
+            Self::Resume => status == Status::Paused,
+            Self::Cancel => !matches!(
+                status,
+                Status::Completed | Status::Failed | Status::Cancelled
+            ),
+            Self::Retry => matches!(status, Status::Failed | Status::Cancelled),
+            Self::Delete => matches!(
+                status,
+                Status::Completed | Status::Failed | Status::Cancelled
+            ),
+        }
+    }
 }
 
 // 高频进度直接更新界面；低频状态变化只通知客户端重新读取数据库。

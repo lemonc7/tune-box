@@ -1,7 +1,6 @@
 target/
-.env
-data.db
-data.db-*
-config.toml
-
 downloads/
+data/
+config/
+
+.env

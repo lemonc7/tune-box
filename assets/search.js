@@ -16,12 +16,9 @@
     const input = workspaceLocation();
     if (!input || !sections.has(url.pathname)) return;
 
-    if (url.pathname !== "/") {
-      const [id, value] = url.pathname === "/downloads"
-        ? ["workspace-download-category", url.searchParams.get("category") ?? "active"]
-        : ["workspace-library-query", url.searchParams.get("q") ?? ""];
-      const target = document.getElementById(id);
-      target.value = value;
+    if (url.pathname === "/library") {
+      const target = document.getElementById("workspace-library-query");
+      target.value = url.searchParams.get("q") ?? "";
       target.dispatchEvent(new Event("change"));
     }
     input.value = url.pathname;

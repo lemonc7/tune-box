@@ -2,7 +2,9 @@ use std::{path::Path, time::Duration};
 
 use crate::{
     domain::download::CreateDownloadRequest,
-    domain::download::{Download, DownloadCategory, DownloadPage},
+    domain::download::{
+        Download, DownloadCategory, DownloadCursor, DownloadPage, DownloadSnapshot,
+    },
     domain::music::Metadata,
 };
 use ::time::{Duration as TimeDuration, OffsetDateTime};
@@ -74,25 +76,16 @@ impl Service {
         Ok(build_download_page(rows, limit, attention_count))
     }
 
-    pub async fn count_attention_downloads(&self) -> Result<i64, ServiceError> {
-        Ok(self.repository.count_attention_downloads().await?)
-    }
-
-    pub async fn list_downloads_by_category(
+    pub(crate) async fn download_snapshot(
         &self,
         category: DownloadCategory,
-        before_id: Option<i64>,
+        before: Option<DownloadCursor>,
         limit: i64,
-    ) -> Result<DownloadPage, ServiceError> {
-        let limit = limit.clamp(1, 500);
-        let fetch_limit = limit + 1;
-        let cursor = before_id.unwrap_or(i64::MAX);
-        let rows = self
+    ) -> Result<DownloadSnapshot, ServiceError> {
+        Ok(self
             .repository
-            .list_downloads_by_category(category, cursor, fetch_limit)
-            .await?;
-        let attention_count = self.repository.count_attention_downloads().await?;
-        Ok(build_download_page(rows, limit, attention_count))
+            .download_snapshot(category, before, limit.clamp(1, 500))
+            .await?)
     }
 
     pub async fn cleanup_download_files(&self, id: i64) -> Result<(), ServiceError> {
@@ -100,12 +93,17 @@ impl Service {
         Ok(())
     }
 
-    pub async fn delete_download(&self, id: i64) -> Result<bool, ServiceError> {
-        let deleted = self.repository.delete_download(id).await?;
-        if deleted {
-            self.cleanup_download_files(id).await?;
+    pub(super) async fn delete_download(&self, id: i64) -> Result<bool, ServiceError> {
+        let mut transaction = self.repository.pool.begin().await?;
+        if !Repository::delete_download_row(&mut transaction, id).await? {
+            transaction.rollback().await?;
+            return Ok(false);
         }
-        Ok(deleted)
+        // Keep the ID reserved until its temporary files have been cleaned.
+        self.cleanup_download_files(id).await?;
+        transaction.commit().await?;
+        self.repository.notify_download_changed(id);
+        Ok(true)
     }
 
     // 执行原子领取的任务

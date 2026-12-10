@@ -1,202 +1,140 @@
-mod item;
-
-use crate::{
-    components::{
-        pagination::{MAX_ITEMS, more_trigger, visible_items},
-        shared::{empty_state, end_of_list, error_card, page_error},
-    },
-    domain::download::{DownloadCategory, DownloadEvent, DownloadPage},
-    web::state,
+use crate::components::ui::{
+    badge::{BadgeVariant, badge},
+    button::{ButtonSize, ButtonVariant, button, button_variants},
+    icons::{AppIcon, app_icon},
 };
-use item::download_item;
-use tokio::sync::broadcast::{Receiver, error::RecvError};
-use tokio_util::sync::CancellationToken;
 use topcoat::{
     Result,
     context::Cx,
-    runtime::{Signal, connected, shard},
-    view::{View, ViewExt, component, emit, live, view},
+    view::{View, attributes, component, view},
 };
 
-#[shard]
-pub(crate) async fn download_attention_badge(cx: &Cx, active: bool) -> Result<impl View> {
-    if !active {
-        return Ok(view! {}.boxed());
-    }
-    Ok(live! {
-        let state = state(cx);
-        let mut changed = state.download_events.subscribe();
-        loop {
-            let count = state.service.count_attention_downloads().await.unwrap_or(0);
-            let token = emit! {
-                <span class=(attention_badge_class(count))>
-                    (attention_badge(count))
-                </span>
-            }?;
-            if !connected(cx)
-                || !wait_for_download_change(&mut changed, &state.shutdown).await {
-                break Ok(token);
-            }
-        }
-    }
-    .boxed())
-}
-
-#[shard]
-pub(crate) async fn download_list(
-    cx: &Cx,
-    active: bool,
-    category: String,
-    visible_pages: Signal<usize>,
-    revision: Signal<usize>,
-) -> Result<impl View> {
-    if !active {
-        return Ok(view! {}.boxed());
-    }
-    let request_revision = revision.get();
-    let category = match category.as_str() {
-        "attention" => DownloadCategory::Attention,
-        "history" => DownloadCategory::History,
-        _ => DownloadCategory::Active,
-    };
-    let visible_items = visible_items(visible_pages.get());
-
-    Ok(live! {
-        let state = state(cx);
-        let mut changed = state.download_events.subscribe();
-        loop {
-            let result = state
-                .service
-                .list_downloads_by_category(category, None, visible_items as i64)
-                .await
-                .map_err(page_error);
-            let token = emit! {
-                download_list_content(
-                    result: result,
-                    category: category,
-                    visible_items: visible_items,
-                    visible_pages: visible_pages.clone(),
-                    request_revision: request_revision
-                )
-            }?;
-            if !connected(cx)
-                || !wait_for_download_change(&mut changed, &state.shutdown).await {
-                break Ok(token);
-            }
-        }
-    }
-    .boxed())
-}
-
-async fn wait_for_download_change(
-    events: &mut Receiver<DownloadEvent>,
-    shutdown: &CancellationToken,
-) -> bool {
-    loop {
-        match tokio::select! {
-            _ = shutdown.cancelled() => return false,
-            event = events.recv() => event,
-        } {
-            Ok(DownloadEvent::Changed { .. }) | Err(RecvError::Lagged(_)) => return true,
-            Ok(DownloadEvent::Progress { .. }) => {}
-            Err(RecvError::Closed) => return false,
-        }
-    }
-}
-
 #[component]
-async fn download_list_content(
-    cx: &Cx,
-    result: std::result::Result<DownloadPage, String>,
-    category: DownloadCategory,
-    visible_items: usize,
-    visible_pages: Signal<usize>,
-    request_revision: usize,
-) -> Result<impl View> {
-    let (page, error) = match result {
-        Ok(page) => (Some(page), None),
-        Err(error) => (None, Some(error)),
-    };
-    let next_before_id = page.as_ref().and_then(|page| page.next_before_id);
-
+pub(crate) async fn download_results(cx: &Cx) -> Result<impl View> {
     Ok(view! {
-        <tune-results
-            class="flex min-h-0 flex-1 flex-col"
-            data-request=(format!("{request_revision}:{visible_items}"))
-            data-error=(error.clone().unwrap_or_default())
+        <div
+            id="downloads-results-scroll"
+            data-scroll-region="true"
+            class="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1 pt-4"
         >
-            if let Some(error) = error {
-                error_card(
-                    title: "下载任务加载失败".to_owned(),
-                    description: error
+            <p
+                data-download-list-status=""
+                role="status"
+                class="rounded-xl border border-dashed border-border p-6 text-center text-sm text-muted-foreground"
+            >
+                "正在加载下载任务…"
+            </p>
+            <div data-download-rows="" class="divide-y divide-border"></div>
+            <div
+                data-download-pagination=""
+                class="border-t border-border py-3 text-center"
+                hidden=(true)
+            >
+                button(
+                    variant: ButtonVariant::Ghost,
+                    attrs: attributes! { type="button" data-download-more="" },
+                    "加载更多"
                 )
-            }
-            if let Some(page) = page {
-                if page.downloads.is_empty() {
-                    empty_state(
-                        title: download_empty_title(category).to_owned(),
-                        description: download_empty_description(category).to_owned()
-                    )
-                } else {
+            </div>
+            <p
+                data-download-end=""
+                class="border-t border-border py-4 text-center text-xs text-muted-foreground"
+                hidden=(true)
+            ></p>
+        </div>
+        <template data-download-template="">
+            <article class="py-5">
+                <div class="flex items-start gap-4">
                     <div
-                        id="downloads-results-scroll"
-                        data-scroll-region="true"
-                        class="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1"
+                        class="relative flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-muted text-muted-foreground"
                     >
-                        <div class="divide-y divide-border">
-                            #[key(download.id)]
-                            for download in page.downloads {
-                                download_item(download: download)
-                            }
-                            if next_before_id.is_some() && visible_items < MAX_ITEMS {
-                                more_trigger(visible_pages: visible_pages)
-                            } else if next_before_id.is_some() {
-                                <p
-                                    class="border-t border-border py-4 text-center text-xs text-muted-foreground"
-                                >
-                                    "已显示前 "
-                                    (MAX_ITEMS)
-                                    " 条任务"
-                                </p>
-                            } else {
-                                end_of_list()
-                            }
-                        </div>
+                        app_icon(name: AppIcon::Music, size: 20)
+                        <img
+                            data-cover=""
+                            alt=""
+                            loading="lazy"
+                            class="absolute inset-0 size-full object-cover"
+                            hidden=(true)
+                        >
                     </div>
-                }
-            }
-        </tune-results>
+                    <div class="min-w-0 flex-1">
+                        <div class="flex min-w-0 flex-wrap items-center gap-2">
+                            <h2
+                                class="min-w-0 truncate text-sm font-medium text-foreground"
+                            ></h2>
+                            badge(
+                                variant: BadgeVariant::Secondary,
+                                attrs: attributes! {
+                                    data-status=""
+                                    class="shrink-0 rounded-full data-[tone=info]:bg-info/10 data-[tone=info]:text-info data-[tone=primary]:bg-primary data-[tone=primary]:text-primary-foreground data-[tone=processing]:bg-processing/10 data-[tone=processing]:text-processing data-[tone=warning]:bg-warning/10 data-[tone=warning]:text-warning data-[tone=success]:bg-success/10 data-[tone=success]:text-success data-[tone=failed]:bg-destructive/10 data-[tone=failed]:text-destructive"
+                                }
+                            )
+                        </div>
+                        <p
+                            data-artists=""
+                            class="mt-1 truncate text-sm text-muted-foreground"
+                        ></p>
+                        <p
+                            data-details=""
+                            class="mt-1 truncate text-xs text-muted-foreground"
+                        ></p>
+                    </div>
+                    <details data-actions-menu="" class="shrink-0">
+                        <summary
+                            aria-label="任务操作"
+                            class=(button_variants(
+                                ButtonVariant::Outline,
+                                ButtonSize::Icon,
+                            ))
+                        >
+                            app_icon(name: AppIcon::EllipsisVertical, size: 17)
+                        </summary>
+                        <div data-actions="" class="mt-1 flex flex-col items-end gap-1"></div>
+                    </details>
+                </div>
+                <div data-progress-container="" class="mt-4" hidden=(true)>
+                    <progress
+                        class="block h-1.5 w-full accent-primary"
+                        aria-label="下载进度"
+                        max="100"
+                    ></progress>
+                    <div
+                        class="mt-2 flex items-center justify-between gap-4 text-xs text-muted-foreground"
+                    >
+                        <span data-bytes="" class="truncate"></span>
+                        <span data-percent="" class="shrink-0"></span>
+                    </div>
+                </div>
+                <p
+                    data-error=""
+                    class="mt-3 rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground"
+                    hidden=(true)
+                ></p>
+            </article>
+        </template>
+        <dialog
+            data-download-confirm=""
+            aria-labelledby="download-confirm-title"
+            aria-describedby="download-confirm-description"
+            class="m-auto w-[min(24rem,calc(100%-2rem))] rounded-xl border border-border bg-background p-5 text-foreground shadow-xl backdrop:bg-black/50"
+        >
+            <h2 id="download-confirm-title" class="font-semibold"></h2>
+            <p
+                id="download-confirm-description"
+                class="mt-2 text-sm text-muted-foreground"
+            ></p>
+            <form method="dialog" class="mt-5 flex justify-end gap-2">
+                button(
+                    variant: ButtonVariant::Outline,
+                    attrs: attributes! { value="dismiss" autofocus=(true) },
+                    "返回"
+                )
+                button(
+                    variant: ButtonVariant::Destructive,
+                    attrs: attributes! { value="confirm" data-confirm-action="" },
+                    "确认"
+                )
+            </form>
+        </dialog>
     })
-}
-
-fn download_empty_title(category: DownloadCategory) -> &'static str {
-    match category {
-        DownloadCategory::Active => "暂无进行中的任务",
-        DownloadCategory::Attention => "暂无待处理任务",
-        DownloadCategory::History => "暂无历史记录",
-    }
-}
-
-fn download_empty_description(category: DownloadCategory) -> &'static str {
-    match category {
-        DownloadCategory::Active => "从搜索页面添加歌曲后，任务会显示在这里。",
-        DownloadCategory::Attention => "失败或暂停的任务会显示在这里。",
-        DownloadCategory::History => "已完成或已取消的任务会显示在这里。",
-    }
-}
-
-fn attention_badge(count: i64) -> String {
-    if count > 99 {
-        "99+".to_owned()
-    } else {
-        count.to_string()
-    }
-}
-
-fn attention_badge_class(count: i64) -> &'static str {
-    if count > 0 {
-        "inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-destructive px-1.5 text-[11px] font-semibold leading-none text-white"
-    } else {
-        "hidden h-5 min-w-5 items-center justify-center rounded-full bg-destructive px-1.5 text-[11px] font-semibold leading-none text-white"
-    }
 }

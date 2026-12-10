@@ -1,6 +1,9 @@
 use crate::{
     db::Repository,
-    domain::download::{Download, DownloadCategory, Status},
+    domain::download::{
+        Download, DownloadAction, DownloadCategory, DownloadCursor, DownloadSnapshot, DownloadTask,
+        Status,
+    },
     domain::music::Metadata,
 };
 use sqlx::types::Json;
@@ -136,77 +139,69 @@ impl Repository {
         .await
     }
 
-    pub async fn list_downloads_by_category(
+    pub(crate) async fn download_snapshot(
         &self,
         category: DownloadCategory,
-        before_id: i64,
+        before: Option<DownloadCursor>,
         limit: i64,
-    ) -> Result<Vec<DownloadRecord>, sqlx::Error> {
-        let category: i64 = match category {
-            DownloadCategory::Active => 0,
-            DownloadCategory::Attention => 1,
-            DownloadCategory::History => 2,
+    ) -> Result<DownloadSnapshot, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        let (order, sort_time) = if category == DownloadCategory::History {
+            (
+                "COALESCE(finished_at, created_at) DESC, id DESC",
+                "COALESCE(finished_at, created_at)",
+            )
+        } else {
+            ("id DESC", "''")
         };
-
-        sqlx::query_as!(
-            DownloadRecord,
-            r#"
-            SELECT
-                id,
-                provider,
-                track_id,
-                metadata AS "metadata!: Json<Metadata>",
-                status AS "status!: Status",
-                downloaded_bytes,
-                total_bytes,
-                version,
-                retry_count,
-                path,
-                error_message
-            FROM downloads
-            WHERE
-                CASE status
-                    WHEN 'pending' THEN 0
-                    WHEN 'resolving' THEN 0
-                    WHEN 'downloading' THEN 0
-                    WHEN 'downloaded' THEN 0
-                    WHEN 'tagging' THEN 0
-                    WHEN 'failed' THEN 1
-                    WHEN 'paused' THEN 1
-                    ELSE 2
-                END = ?
-              AND id < ?
-            ORDER BY id DESC
-            LIMIT ?
-            "#,
-            category,
-            before_id,
-            limit,
-        )
-        .fetch_all(&self.pool)
-        .await
+        let mut query = sqlx::QueryBuilder::new(format!(
+            "SELECT id, provider, metadata, status, downloaded_bytes, total_bytes,
+                    CAST(strftime('%s', next_retry_at) AS INTEGER) AS next_retry_at,
+                    retry_count, path IS NOT NULL AS reuse_audio, error_message, {sort_time} AS sort_time
+             FROM downloads WHERE {CATEGORY_SQL} = "
+        ));
+        query.push_bind(category_key(category));
+        if let Some(before) = before {
+            if category == DownloadCategory::History {
+                query
+                    .push(" AND (")
+                    .push(sort_time)
+                    .push(", id) < (")
+                    .push_bind(before.sort_time)
+                    .push(", ")
+                    .push_bind(before.id)
+                    .push(")");
+            } else {
+                query.push(" AND id < ").push_bind(before.id);
+            }
+        }
+        query
+            .push(" ORDER BY ")
+            .push(order)
+            .push(" LIMIT ")
+            .push_bind(limit + 1);
+        let mut rows: Vec<DownloadTaskRow> = query.build_query_as().fetch_all(&mut *tx).await?;
+        let attention_count = count_attention_downloads(&mut tx).await?;
+        tx.commit().await?;
+        let has_more = rows.len() > limit as usize;
+        rows.truncate(limit as usize);
+        let next_cursor = if has_more {
+            rows.last().map(|row| DownloadCursor {
+                sort_time: row.sort_time.clone(),
+                id: row.id,
+            })
+        } else {
+            None
+        };
+        Ok(DownloadSnapshot {
+            tasks: rows.into_iter().map(Into::into).collect(),
+            next_cursor,
+            attention_count,
+        })
     }
 
     pub async fn count_attention_downloads(&self) -> Result<i64, sqlx::Error> {
-        sqlx::query_scalar!(
-            r#"
-            SELECT COUNT(*) AS "count!: i64"
-            FROM downloads
-            WHERE
-                CASE status
-                    WHEN 'pending' THEN 0
-                    WHEN 'resolving' THEN 0
-                    WHEN 'downloading' THEN 0
-                    WHEN 'downloaded' THEN 0
-                    WHEN 'tagging' THEN 0
-                    WHEN 'failed' THEN 1
-                    WHEN 'paused' THEN 1
-                    ELSE 2
-                END = 1
-            "#,
-        )
-        .fetch_one(&self.pool)
-        .await
+        count_attention_downloads(&mut *self.pool.acquire().await?).await
     }
 
     // 原子领取下一个任务，优先领取准备打标签的任务
@@ -363,4 +358,70 @@ impl Repository {
         }
         Ok(changed)
     }
+}
+
+#[derive(sqlx::FromRow)]
+struct DownloadTaskRow {
+    id: i64,
+    provider: String,
+    metadata: Json<Metadata>,
+    status: Status,
+    downloaded_bytes: i64,
+    total_bytes: Option<i64>,
+    next_retry_at: Option<i64>,
+    retry_count: i64,
+    reuse_audio: bool,
+    error_message: Option<String>,
+    sort_time: String,
+}
+
+impl From<DownloadTaskRow> for DownloadTask {
+    fn from(row: DownloadTaskRow) -> Self {
+        Self {
+            id: row.id,
+            provider: row.provider,
+            metadata: row.metadata.0,
+            status: row.status,
+            downloaded_bytes: row.downloaded_bytes,
+            total_bytes: row.total_bytes,
+            next_retry_at: row.next_retry_at,
+            retry_count: row.retry_count,
+            reuse_audio: row.reuse_audio,
+            error_message: row.error_message,
+            actions: DownloadAction::ALL
+                .into_iter()
+                .filter(|action| action.allows(row.status))
+                .collect(),
+        }
+    }
+}
+
+// Keep this expression aligned with idx_downloads_category_id.
+const CATEGORY_SQL: &str = "CASE status
+    WHEN 'pending' THEN 0
+    WHEN 'resolving' THEN 0
+    WHEN 'downloading' THEN 0
+    WHEN 'downloaded' THEN 0
+    WHEN 'tagging' THEN 0
+    WHEN 'failed' THEN 1
+    WHEN 'paused' THEN 1
+    ELSE 2 END";
+
+fn category_key(category: DownloadCategory) -> i64 {
+    match category {
+        DownloadCategory::Active => 0,
+        DownloadCategory::Attention => 1,
+        DownloadCategory::History => 2,
+    }
+}
+
+async fn count_attention_downloads(
+    connection: &mut sqlx::SqliteConnection,
+) -> Result<i64, sqlx::Error> {
+    sqlx::QueryBuilder::new(format!(
+        "SELECT COUNT(*) FROM downloads WHERE {CATEGORY_SQL} = 1"
+    ))
+    .build_query_scalar()
+    .fetch_one(connection)
+    .await
 }

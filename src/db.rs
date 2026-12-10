@@ -246,11 +246,12 @@ mod tests {
         assert!(repository.cancel_download(cancelled_id).await.unwrap());
 
         let active = repository
-            .list_downloads_by_category(DownloadCategory::Active, i64::MAX, 20)
+            .download_snapshot(DownloadCategory::Active, None, 20)
             .await
             .unwrap();
         assert_eq!(
             active
+                .tasks
                 .iter()
                 .map(|download| download.id)
                 .collect::<Vec<_>>(),
@@ -258,29 +259,99 @@ mod tests {
         );
 
         let attention = repository
-            .list_downloads_by_category(DownloadCategory::Attention, i64::MAX, 20)
+            .download_snapshot(DownloadCategory::Attention, None, 20)
             .await
             .unwrap();
         assert_eq!(
             attention
+                .tasks
                 .iter()
                 .map(|download| download.id)
                 .collect::<Vec<_>>(),
             vec![paused_id, failed_id]
         );
-        assert_eq!(repository.count_attention_downloads().await.unwrap(), 2);
+        assert_eq!(attention.attention_count, 2);
 
         let history = repository
-            .list_downloads_by_category(DownloadCategory::History, i64::MAX, 20)
+            .download_snapshot(DownloadCategory::History, None, 20)
             .await
             .unwrap();
         assert_eq!(
             history
+                .tasks
                 .iter()
                 .map(|download| download.id)
                 .collect::<Vec<_>>(),
             vec![cancelled_id]
         );
+    }
+
+    #[tokio::test]
+    async fn download_snapshot_pages_history_by_finish_time_and_shows_retry_schedule() {
+        use crate::domain::download::{DownloadAction, DownloadCategory};
+        use time::OffsetDateTime;
+
+        let repository = Repository::new(connect_memory().await.unwrap());
+        let retry_id = repository
+            .add_download("provider", "retry", &metadata())
+            .await
+            .unwrap()
+            .unwrap();
+        let worker = repository.claim_next(&[]).await.unwrap().unwrap();
+        let retry_at = OffsetDateTime::from_unix_timestamp(2_000_000_000).unwrap();
+        assert!(
+            repository
+                .requeue_download(retry_id, worker.version, retry_at, "temporary failure")
+                .await
+                .unwrap()
+        );
+        let active = repository
+            .download_snapshot(DownloadCategory::Active, None, 1)
+            .await
+            .unwrap();
+        assert_eq!(
+            active.tasks[0].next_retry_at,
+            Some(retry_at.unix_timestamp())
+        );
+        assert_eq!(active.tasks[0].retry_count, 1);
+        assert_eq!(
+            active.tasks[0].actions,
+            [DownloadAction::Pause, DownloadAction::Cancel]
+        );
+
+        let mut ids = Vec::new();
+        for (track, finished_at) in [
+            ("first", "2026-12-07 20:00:00"),
+            ("second", "2026-12-07 19:00:00"),
+            ("third", "2026-12-07 20:00:00"),
+        ] {
+            let id = repository
+                .add_download("provider", track, &metadata())
+                .await
+                .unwrap()
+                .unwrap();
+            sqlx::query("UPDATE downloads SET status = 'cancelled', finished_at = ? WHERE id = ?")
+                .bind(finished_at)
+                .bind(id)
+                .execute(&repository.pool)
+                .await
+                .unwrap();
+            ids.push(id);
+        }
+        let history = repository
+            .download_snapshot(DownloadCategory::History, None, 2)
+            .await
+            .unwrap();
+        assert_eq!(
+            history.tasks.iter().map(|task| task.id).collect::<Vec<_>>(),
+            [ids[2], ids[0]]
+        );
+        let remainder = repository
+            .download_snapshot(DownloadCategory::History, history.next_cursor, 2)
+            .await
+            .unwrap();
+        assert_eq!(remainder.tasks[0].id, ids[1]);
+        assert!(remainder.next_cursor.is_none());
     }
 
     #[tokio::test]

@@ -32,6 +32,7 @@ pub(in crate::app) async fn render<'a>(
                 <link rel="stylesheet" href=(tailwind::stylesheet!())>
                 <script src=(asset!("assets/player.js")) defer=(true)></script>
                 <script src=(asset!("assets/search.js")) defer=(true)></script>
+                <script src=(asset!("assets/downloads.js")) defer=(true)></script>
                 <script src=(asset!("assets/feedback.js")) defer=(true)></script>
                 <script src=(asset!("assets/pagination.js")) defer=(true)></script>
                 topcoat::runtime::script()

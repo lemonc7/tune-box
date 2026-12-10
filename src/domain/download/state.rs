@@ -260,7 +260,10 @@ impl Repository {
         Ok(changed)
     }
 
-    pub async fn delete_download(&self, id: i64) -> Result<bool, sqlx::Error> {
+    pub(super) async fn delete_download_row(
+        transaction: &mut sqlx::SqliteConnection,
+        id: i64,
+    ) -> Result<bool, sqlx::Error> {
         let result = sqlx::query!(
             r#"
             DELETE FROM downloads
@@ -269,13 +272,9 @@ impl Repository {
             "#,
             id,
         )
-        .execute(&self.pool)
+        .execute(transaction)
         .await?;
-        let changed = result.rows_affected() == 1;
-        if changed {
-            self.notify_download_changed(id);
-        }
-        Ok(changed)
+        Ok(result.rows_affected() == 1)
     }
 
     // 恢复数据库中执行到一半的下载任务状态

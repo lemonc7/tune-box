@@ -130,6 +130,8 @@ pub enum ManagerError {
     ManagerStopped,
     #[error("数据库操作失败: {0}")]
     Database(#[from] sqlx::Error),
+    #[error("清理下载临时文件失败，请重试")]
+    DeleteDownload(#[source] ServiceError),
 }
 
 #[derive(Debug, thiserror::Error)]
