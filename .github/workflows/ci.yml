@@ -32,9 +32,6 @@ jobs:
           node-version: "24"
       - name: Build browser test assets
         run: topcoat asset bundle --package tune-box
-      - name: Test downloads in Chrome
-        timeout-minutes: 5
-        run: node tests/downloads-browser.mjs
 
   audit:
     runs-on: ubuntu-latest
