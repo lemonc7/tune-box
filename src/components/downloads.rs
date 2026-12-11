@@ -90,7 +90,10 @@ pub(crate) async fn download_results(cx: &Cx) -> Result<impl View> {
                             attrs: attributes! {
                                 data-actions-trigger=""
                                 aria-label="任务操作"
-                                class=(button_variants(ButtonVariant::Outline, ButtonSize::Icon))
+                                class=(button_variants(
+                                    ButtonVariant::Outline,
+                                    ButtonSize::Icon,
+                                ))
                             },
                             app_icon(name: AppIcon::EllipsisVertical, size: 17)
                         )
@@ -107,9 +110,7 @@ pub(crate) async fn download_results(cx: &Cx) -> Result<impl View> {
                                 "继续"
                             )
                             dropdown_menu_item(
-                                attrs: attributes! {
-                                    data-download-action="cancel" class="text-destructive"
-                                },
+                                attrs: attributes! { data-download-action="cancel" class="text-destructive" },
                                 "取消任务"
                             )
                             dropdown_menu_item(
@@ -117,9 +118,7 @@ pub(crate) async fn download_results(cx: &Cx) -> Result<impl View> {
                                 "重新下载"
                             )
                             dropdown_menu_item(
-                                attrs: attributes! {
-                                    data-download-action="delete" class="text-destructive"
-                                },
+                                attrs: attributes! { data-download-action="delete" class="text-destructive" },
                                 "删除记录"
                             )
                         )

@@ -80,7 +80,7 @@ mod tests {
     };
 
     #[tokio::test]
-    async fn download_events_keep_legacy_progress_and_offer_detail() {
+    async fn download_events_include_progress_details() {
         let (service, _, repository) = crate::domain::music::service::tests::fixture().await;
         let service = Arc::new(service);
         let download_events = repository.download_events();
@@ -95,45 +95,37 @@ mod tests {
             })
             .build();
 
-        for (query, data) in [
-            ("", serde_json::json!(7)),
-            (
-                "?detail=true",
+        let request = Request::builder()
+            .uri("/api/downloads/events")
+            .body(Body::empty())
+            .unwrap();
+        let response = router.handle(request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut stream = response.into_body().into_data_stream();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            let ready = stream.next().await.unwrap().unwrap();
+            assert!(
+                std::str::from_utf8(&ready)
+                    .unwrap()
+                    .contains("event: ready")
+            );
+            download_events.progress(7, 3, 512, Some(1024));
+            let progress = stream.next().await.unwrap().unwrap();
+            let frame = std::str::from_utf8(&progress).unwrap();
+            assert!(frame.contains("event: progress"));
+            let json = frame
+                .lines()
+                .find_map(|line| line.strip_prefix("data: "))
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(json).unwrap(),
                 serde_json::json!({
                     "id": 7, "version": 3, "downloaded_bytes": 512, "total_bytes": 1024,
-                }),
-            ),
-        ] {
-            let request = Request::builder()
-                .uri(format!("/api/downloads/events{query}"))
-                .body(Body::empty())
-                .unwrap();
-            let response = router.handle(request).await;
-            assert_eq!(response.status(), StatusCode::OK);
-            let mut stream = response.into_body().into_data_stream();
-            tokio::time::timeout(Duration::from_secs(1), async {
-                let ready = stream.next().await.unwrap().unwrap();
-                assert!(
-                    std::str::from_utf8(&ready)
-                        .unwrap()
-                        .contains("event: ready")
-                );
-                download_events.progress(7, 3, 512, Some(1024));
-                let progress = stream.next().await.unwrap().unwrap();
-                let frame = std::str::from_utf8(&progress).unwrap();
-                assert!(frame.contains("event: progress"));
-                let json = frame
-                    .lines()
-                    .find_map(|line| line.strip_prefix("data: "))
-                    .unwrap();
-                assert_eq!(
-                    serde_json::from_str::<serde_json::Value>(json).unwrap(),
-                    data
-                );
-            })
-            .await
-            .unwrap();
-        }
+                })
+            );
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
@@ -241,9 +233,8 @@ mod tests {
         );
 
         for uri in [
-            "/api/downloads?category=history",
-            "/api/downloads?category=queue",
-            "/api/downloads?category=queue&before_id=2&before_time=1",
+            "/api/downloads",
+            "/api/downloads?before_id=2&before_group=1",
         ] {
             let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
             let response = router.handle(request).await;
@@ -253,7 +244,7 @@ mod tests {
             assert_eq!(
                 snapshot,
                 serde_json::json!({
-                    "tasks": [], "next_cursor": null, "attention_count": 0
+                    "tasks": [], "next_cursor": null
                 })
             );
         }

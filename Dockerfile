@@ -16,17 +16,9 @@ ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_LINKER=musl-gcc
 ENV SQLX_OFFLINE=true
 
 COPY . .
-RUN cargo build \
-    --locked \
-    --release \
-    --package tune-box \
-    --target x86_64-unknown-linux-musl
-RUN CARGO_NET_OFFLINE=true \
-    CARGO_BUILD_TARGET=x86_64-unknown-linux-musl \
-    topcoat asset bundle \
-    --release \
-    --package tune-box \
-    --out /app/bundled-assets
+RUN cargo fetch --locked --target x86_64-unknown-linux-musl \
+    && CARGO_NET_OFFLINE=true CARGO_BUILD_TARGET=x86_64-unknown-linux-musl \
+        topcoat asset bundle --release --package tune-box
 
 
 FROM alpine:3.23 AS runtime
@@ -45,7 +37,7 @@ COPY --from=builder --chown=tune-box:tune-box \
     /app/target/x86_64-unknown-linux-musl/release/tune-box \
     /app/server
 COPY --from=builder --chown=tune-box:tune-box \
-    /app/bundled-assets \
+    /app/target/x86_64-unknown-linux-musl/release/assets \
     /app/assets
 USER tune-box
 EXPOSE 8080

@@ -114,6 +114,93 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn migration_moves_song_sources_and_preserves_open_tasks() {
+        let pool = super::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                super::SqliteConnectOptions::new()
+                    .in_memory(true)
+                    .foreign_keys(true),
+            )
+            .await
+            .unwrap();
+        sqlx::raw_sql(include_str!("../migrations/20260811080125_init.sql"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::raw_sql(include_str!(
+            "../migrations/20260829000000_add_download_category_index.sql"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let metadata = metadata();
+        sqlx::query(
+            "INSERT INTO downloads (id, provider, track_id, metadata, status, version) VALUES
+                (1, 'provider', 'downloaded', ?, 'completed', 3),
+                (2, 'provider', 'paused', ?, 'paused', 2),
+                (3, 'provider', 'failed', ?, 'failed', 4),
+                (40, 'provider', 'cancelled', ?, 'cancelled', 1)",
+        )
+        .bind(sqlx::types::Json(&metadata))
+        .bind(sqlx::types::Json(&metadata))
+        .bind(sqlx::types::Json(&metadata))
+        .bind(sqlx::types::Json(&metadata))
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO songs (id, path, name, size, download_id) VALUES
+                (10, 'downloaded.flac', 'downloaded', 1, 1),
+                (11, 'local.flac', 'local', 2, NULL);
+             INSERT INTO song_artists (song_id, artist) VALUES (10, 'artist');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut migration = pool.begin().await.unwrap();
+        sqlx::raw_sql(include_str!(
+            "../migrations/20261211000000_move_download_sources_to_songs.sql"
+        ))
+        .execute(&mut *migration)
+        .await
+        .unwrap();
+        migration.commit().await.unwrap();
+
+        let repository = Repository::new(pool);
+        let songs = repository.list_songs(&[], i64::MAX, 10).await.unwrap();
+        assert_eq!(songs[0].id, 11);
+        assert_eq!(songs[0].provider, None);
+        assert_eq!(songs[0].track_id, None);
+        assert_eq!(songs[1].id, 10);
+        assert_eq!(songs[1].artists, ["artist"]);
+        assert_eq!(songs[1].provider.as_deref(), Some("provider"));
+        assert_eq!(songs[1].track_id.as_deref(), Some("downloaded"));
+        assert_eq!(songs[1].metadata.as_ref(), Some(&metadata));
+        let downloads = repository.list_downloads(i64::MAX, 10).await.unwrap();
+        let remaining: Vec<_> = downloads
+            .iter()
+            .map(|row| (row.id, row.status, row.version))
+            .collect();
+        assert_eq!(remaining, [(3, Status::Failed, 4), (2, Status::Paused, 2)]);
+        assert_eq!(
+            repository
+                .add_download("provider", "downloaded", &metadata)
+                .await
+                .unwrap(),
+            None
+        );
+        assert!(
+            repository
+                .add_download("provider", "cancelled", &metadata)
+                .await
+                .unwrap()
+                .unwrap()
+                > 40
+        );
+    }
+
+    #[tokio::test]
     async fn persisted_progress_publishes_an_event() {
         let repository = Repository::new(connect_memory().await.unwrap());
         let id = repository
@@ -163,7 +250,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn readding_a_cancelled_download_updates_metadata_and_requeues_it() {
+    async fn readding_a_track_waits_for_cancellation_and_uses_a_fresh_id() {
         let repository = Repository::new(connect_memory().await.unwrap());
         let id = repository
             .add_download("provider", "track", &metadata())
@@ -176,13 +263,26 @@ mod tests {
         replacement.name = "updated song".to_owned();
         replacement.album = "updated album".to_owned();
 
+        assert_eq!(
+            repository
+                .add_download("provider", "track", &replacement)
+                .await
+                .unwrap(),
+            None
+        );
+        sqlx::query("DELETE FROM downloads WHERE id = ? AND status = 'cancelling'")
+            .bind(id)
+            .execute(&repository.pool)
+            .await
+            .unwrap();
         let requeued_id = repository
             .add_download("provider", "track", &replacement)
             .await
+            .unwrap()
             .unwrap();
-        assert_eq!(requeued_id, Some(id));
+        assert!(requeued_id > id);
 
-        let download = repository.get_download(id).await.unwrap().unwrap();
+        let download = repository.get_download(requeued_id).await.unwrap().unwrap();
         assert!(matches!(download.status, Status::Pending));
         assert_eq!(download.metadata.0, replacement);
         assert_eq!(download.downloaded_bytes, 0);
@@ -217,9 +317,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn download_categories_only_return_matching_tasks() {
-        use crate::domain::download::DownloadCategory;
-
+    async fn download_queue_pages_from_active_to_attention_and_hides_cancelling() {
         let repository = Repository::new(connect_memory().await.unwrap());
 
         let failed_id = repository
@@ -256,63 +354,9 @@ mod tests {
             .unwrap();
         assert!(repository.cancel_download(cancelled_id).await.unwrap());
 
-        let completed_id = repository
-            .add_download("provider", "completed", &metadata())
-            .await
-            .unwrap()
-            .unwrap();
-        sqlx::query("UPDATE downloads SET status = 'completed' WHERE id = ?")
-            .bind(completed_id)
-            .execute(&repository.pool)
-            .await
-            .unwrap();
-
-        let active = repository
-            .download_snapshot(DownloadCategory::Active, None, 20)
-            .await
-            .unwrap();
-        assert_eq!(
-            active
-                .tasks
-                .iter()
-                .map(|download| download.id)
-                .collect::<Vec<_>>(),
-            vec![pending_id]
-        );
-
-        let attention = repository
-            .download_snapshot(DownloadCategory::Attention, None, 20)
-            .await
-            .unwrap();
-        assert_eq!(
-            attention
-                .tasks
-                .iter()
-                .map(|download| download.id)
-                .collect::<Vec<_>>(),
-            vec![paused_id, failed_id]
-        );
-        assert_eq!(attention.attention_count, 2);
-
-        let history = repository
-            .download_snapshot(DownloadCategory::History, None, 20)
-            .await
-            .unwrap();
-        assert_eq!(
-            history
-                .tasks
-                .iter()
-                .map(|download| download.id)
-                .collect::<Vec<_>>(),
-            vec![completed_id, cancelled_id]
-        );
-
         let mut before = None;
         for expected_id in [pending_id, paused_id, failed_id] {
-            let queue = repository
-                .download_snapshot(DownloadCategory::Queue, before, 1)
-                .await
-                .unwrap();
+            let queue = repository.download_snapshot(before, 1).await.unwrap();
             assert_eq!(queue.tasks.len(), 1);
             assert_eq!(queue.tasks[0].id, expected_id);
             before = queue.next_cursor;
@@ -321,8 +365,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn download_snapshot_pages_history_by_finish_time_and_shows_retry_schedule() {
-        use crate::domain::download::{DownloadAction, DownloadCategory};
+    async fn download_snapshot_shows_retry_schedule() {
+        use crate::domain::download::DownloadAction;
         use time::OffsetDateTime;
 
         let repository = Repository::new(connect_memory().await.unwrap());
@@ -339,10 +383,7 @@ mod tests {
                 .await
                 .unwrap()
         );
-        let active = repository
-            .download_snapshot(DownloadCategory::Active, None, 1)
-            .await
-            .unwrap();
+        let active = repository.download_snapshot(None, 1).await.unwrap();
         assert_eq!(
             active.tasks[0].next_retry_at,
             Some(retry_at.unix_timestamp())
@@ -352,40 +393,6 @@ mod tests {
             active.tasks[0].actions,
             [DownloadAction::Pause, DownloadAction::Cancel]
         );
-
-        let mut ids = Vec::new();
-        for (track, finished_at) in [
-            ("first", "2026-12-07 20:00:00"),
-            ("second", "2026-12-07 19:00:00"),
-            ("third", "2026-12-07 20:00:00"),
-        ] {
-            let id = repository
-                .add_download("provider", track, &metadata())
-                .await
-                .unwrap()
-                .unwrap();
-            sqlx::query("UPDATE downloads SET status = 'cancelled', finished_at = ? WHERE id = ?")
-                .bind(finished_at)
-                .bind(id)
-                .execute(&repository.pool)
-                .await
-                .unwrap();
-            ids.push(id);
-        }
-        let history = repository
-            .download_snapshot(DownloadCategory::History, None, 2)
-            .await
-            .unwrap();
-        assert_eq!(
-            history.tasks.iter().map(|task| task.id).collect::<Vec<_>>(),
-            [ids[2], ids[0]]
-        );
-        let remainder = repository
-            .download_snapshot(DownloadCategory::History, history.next_cursor, 2)
-            .await
-            .unwrap();
-        assert_eq!(remainder.tasks[0].id, ids[1]);
-        assert!(remainder.next_cursor.is_none());
     }
 
     #[tokio::test]

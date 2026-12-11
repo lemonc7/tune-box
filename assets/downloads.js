@@ -148,7 +148,7 @@ customElements.define("tune-downloads", class extends HTMLElement {
   }
 
   connectFeed() {
-    const feed = new EventSource("/api/downloads/events?detail=true");
+    const feed = new EventSource("/api/downloads/events");
     this.feed = feed;
     feed.addEventListener("ready", () => {
       if (this.feed !== feed) return;
@@ -210,12 +210,12 @@ customElements.define("tune-downloads", class extends HTMLElement {
     const request = { controller: new AbortController(), progress: new Map() };
     this.pendingSnapshot = request;
     const limit = append ? Math.min(pageSize, maxItems - this.rows.size) : Math.max(pageSize, this.rows.size);
-    const query = new URLSearchParams({ category: "queue", limit: String(limit) });
+    const query = new URLSearchParams({ limit: String(limit) });
     if (append) {
       this.moreButton.disabled = true;
       this.moreButton.textContent = "正在加载…";
       query.set("before_id", String(this.cursor.id));
-      query.set("before_time", this.cursor.sort_time);
+      query.set("before_group", String(this.cursor.group));
     }
     if (manual) {
       this.refreshButton.disabled = true;

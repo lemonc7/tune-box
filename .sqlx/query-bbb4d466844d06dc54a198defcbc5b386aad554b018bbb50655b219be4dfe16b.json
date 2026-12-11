@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            DELETE FROM downloads\n            WHERE id = ?\n              AND status = 'failed'\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "bbb4d466844d06dc54a198defcbc5b386aad554b018bbb50655b219be4dfe16b"
+}

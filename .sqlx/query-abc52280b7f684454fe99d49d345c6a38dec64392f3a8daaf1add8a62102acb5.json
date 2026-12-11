@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            UPDATE downloads\n            SET status = CASE WHEN path IS NULL THEN 'pending' ELSE 'downloaded' END,\n                retry_count = 0,\n                next_retry_at = NULL,\n                error_message = NULL,\n                updated_at = CURRENT_TIMESTAMP\n            WHERE id = ?\n              AND status = 'failed'\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "abc52280b7f684454fe99d49d345c6a38dec64392f3a8daaf1add8a62102acb5"
+}

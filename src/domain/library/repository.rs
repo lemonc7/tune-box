@@ -13,7 +13,7 @@ pub struct ScannedSong {
 }
 
 impl Repository {
-    // 原子写入曲库数据并完成下载任务
+    // 将任务的来源和元数据原子转入曲库。
     pub async fn complete_with_song(
         &self,
         id: i64,
@@ -22,52 +22,46 @@ impl Repository {
         size: i64,
         metadata: &Metadata,
     ) -> Result<bool, sqlx::Error> {
-        // 使用事务原子处理
-        // tx实现了Drop trait，离开作用域会自动rollback(除非使用了commit)
         let mut tx = self.pool.begin().await?;
 
-        // 标记下载完成
-        let updated = sqlx::query!(
+        let source = sqlx::query!(
             r#"
-            UPDATE downloads
-            SET status = 'completed',
-                path = ?,
-                retry_count = 0,
-                next_retry_at = NULL,
-                error_message = NULL,
-                finished_at = CURRENT_TIMESTAMP,
-                updated_at = CURRENT_TIMESTAMP
+            DELETE FROM downloads
             WHERE id = ?
               AND status = 'tagging'
               AND version = ?
+            RETURNING provider AS "provider!", track_id AS "track_id!"
             "#,
-            final_path,
             id,
             version,
         )
-        .execute(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
 
-        if updated.rows_affected() == 0 {
+        let Some(source) = source else {
             return Ok(false);
-        }
+        };
 
-        // 插入音乐
+        let metadata_json = Json(metadata);
         let song_id = sqlx::query_scalar!(
             r#"
-            INSERT INTO songs (path, name, size, download_id)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO songs (path, name, size, provider, track_id, metadata)
+            VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT(path) DO UPDATE SET
                 name = excluded.name,
                 size = excluded.size,
-                download_id = excluded.download_id,
+                provider = excluded.provider,
+                track_id = excluded.track_id,
+                metadata = excluded.metadata,
                 updated_at = CURRENT_TIMESTAMP
             RETURNING id
             "#,
             final_path,
             metadata.name,
             size,
-            id,
+            source.provider,
+            source.track_id,
+            metadata_json,
         )
         .fetch_one(&mut *tx)
         .await?;
@@ -128,9 +122,10 @@ impl Repository {
                     ),
                     '[]'
                 ) AS artists,
-                d.metadata AS metadata
+                s.provider,
+                s.track_id,
+                s.metadata
             FROM songs AS s
-            LEFT JOIN downloads AS d ON d.id = s.download_id
             WHERE s.id <
             "#,
         );
@@ -195,6 +190,8 @@ impl Repository {
                     id: row.try_get("id")?,
                     name: row.try_get("name")?,
                     artists: row.try_get::<Json<Vec<String>>, _>("artists")?.0,
+                    provider: row.try_get("provider")?,
+                    track_id: row.try_get("track_id")?,
                     metadata: row
                         .try_get::<Option<Json<Metadata>>, _>("metadata")?
                         .map(|metadata| metadata.0),
@@ -224,22 +221,12 @@ impl Repository {
             // 先插入/更新歌曲
             let song_id = sqlx::query_scalar!(
                 r#"
-                INSERT INTO songs (
-                    path, name, size, scan_token, download_id
-                )
-                VALUES (
-                    ?, ?, ?, ?,
-                    (
-                        SELECT id FROM downloads
-                        WHERE path = ? AND status = 'completed'
-                        LIMIT 1
-                    )
-                )
+                INSERT INTO songs (path, name, size, scan_token)
+                VALUES (?, ?, ?, ?)
                 ON CONFLICT(path) DO UPDATE SET
                     name = excluded.name,
                     size = excluded.size,
                     scan_token = excluded.scan_token,
-                    download_id = COALESCE(songs.download_id, excluded.download_id),
                     updated_at = CURRENT_TIMESTAMP
                 RETURNING id
                 "#,
@@ -247,7 +234,6 @@ impl Repository {
                 song.name,
                 song.size,
                 scan_token,
-                song.path,
             )
             .fetch_one(&mut *tx)
             .await?;
@@ -277,21 +263,6 @@ impl Repository {
             }
         }
 
-        // 先删除不存在的歌曲对应的下载记录
-        sqlx::query!(
-            r#"
-            DELETE FROM downloads
-            WHERE id IN (
-                SELECT download_id FROM songs
-                WHERE scan_token != ?
-                  AND download_id IS NOT NULL
-            )
-            "#,
-            scan_token,
-        )
-        .execute(&mut *tx)
-        .await?;
-
         // 删除不存在的歌曲记录
         sqlx::query!("DELETE FROM songs WHERE scan_token != ?", scan_token)
             .execute(&mut *tx)
@@ -307,35 +278,11 @@ impl Repository {
             .map(|row| row.path))
     }
 
-    // 删除歌曲和对应下载记录
-    pub async fn delete_song_with_download(&self, id: i64) -> Result<bool, sqlx::Error> {
-        let mut tx = self.pool.begin().await?;
-
-        // 获取download id
-        let row = sqlx::query!("SELECT download_id FROM songs WHERE id = ?", id)
-            .fetch_optional(&mut *tx)
+    pub async fn delete_song(&self, id: i64) -> Result<bool, sqlx::Error> {
+        let result = sqlx::query!("DELETE FROM songs WHERE id = ?", id)
+            .execute(&self.pool)
             .await?;
-        let Some(row) = row else {
-            return Ok(false);
-        };
-        let download_id = row.download_id;
-
-        // 删除歌曲
-        sqlx::query!("DELETE FROM songs WHERE id = ?", id)
-            .execute(&mut *tx)
-            .await?;
-        // 删除记录
-        if let Some(download_id) = download_id {
-            sqlx::query!("DELETE FROM downloads WHERE id = ?", download_id)
-                .execute(&mut *tx)
-                .await?;
-        }
-
-        tx.commit().await?;
-        if let Some(download_id) = download_id {
-            self.notify_download_changed(download_id);
-        }
-        Ok(true)
+        Ok(result.rows_affected() == 1)
     }
 }
 
@@ -346,7 +293,7 @@ mod tests {
     use crate::db::{Repository, connect_memory};
 
     #[tokio::test]
-    async fn list_songs_only_includes_metadata_for_linked_downloads() {
+    async fn scan_preserves_source_and_metadata_for_downloaded_songs() {
         let repository = Repository::new(connect_memory().await.unwrap());
         let metadata = Metadata {
             name: "下载歌曲".to_owned(),
@@ -358,25 +305,34 @@ mod tests {
             track_number: "1".to_owned(),
             disc_number: "1".to_owned(),
         };
-        let download_id = repository
-            .add_download("provider", "track", &metadata)
-            .await
-            .unwrap()
-            .unwrap();
-
-        sqlx::query("INSERT INTO songs (path, name, size, download_id) VALUES (?, ?, ?, ?)")
+        sqlx::query("INSERT INTO songs (path, name, size, provider, track_id, metadata) VALUES (?, ?, ?, ?, ?, ?)")
             .bind("/music/download.flac")
             .bind("下载歌曲")
             .bind(1024_i64)
-            .bind(download_id)
+            .bind("provider")
+            .bind("track")
+            .bind(sqlx::types::Json(&metadata))
             .execute(&repository.pool)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO songs (path, name, size) VALUES (?, ?, ?)")
-            .bind("/music/local.flac")
-            .bind("本地歌曲")
-            .bind(2048_i64)
-            .execute(&repository.pool)
+        repository
+            .sync_library(
+                &[
+                    super::ScannedSong {
+                        path: "/music/download.flac".into(),
+                        name: "下载歌曲".into(),
+                        size: 1024,
+                        artists: vec!["歌手".into()],
+                    },
+                    super::ScannedSong {
+                        path: "/music/local.flac".into(),
+                        name: "本地歌曲".into(),
+                        size: 2048,
+                        artists: vec![],
+                    },
+                ],
+                "scan",
+            )
             .await
             .unwrap();
 
@@ -385,6 +341,10 @@ mod tests {
         let local = songs.iter().find(|song| song.name == "本地歌曲").unwrap();
 
         assert_eq!(downloaded.metadata.as_ref(), Some(&metadata));
+        assert_eq!(downloaded.provider.as_deref(), Some("provider"));
+        assert_eq!(downloaded.track_id.as_deref(), Some("track"));
+        assert_eq!(local.provider, None);
+        assert_eq!(local.track_id, None);
         assert_eq!(local.metadata, None);
     }
 }

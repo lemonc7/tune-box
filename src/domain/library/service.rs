@@ -8,8 +8,8 @@ use tokio::fs;
 
 use crate::{
     domain::Service,
-    domain::download::repository::DownloadRecord,
     domain::download::tagging::Embedder,
+    domain::download::{Status, repository::DownloadRecord},
     domain::error::{DownloadError, ServiceError},
 };
 
@@ -171,7 +171,7 @@ impl Service {
         self.count_songs().await
     }
 
-    // 删除歌曲和下载记录
+    // 删除曲库记录和本地歌曲。
     pub async fn delete_song(&self, id: i64) -> Result<bool, ServiceError> {
         // 获取锁
         let _library_guard = self.library_lock.lock().await;
@@ -212,7 +212,7 @@ impl Service {
         };
 
         // 删除数据库记录
-        let deleted = match self.repository.delete_song_with_download(id).await {
+        let deleted = match self.repository.delete_song(id).await {
             Ok(deleted) => deleted,
             Err(error) => {
                 // 删除失败时，恢复文件
@@ -254,6 +254,16 @@ impl Service {
         target: &Path,
     ) -> Result<(), ServiceError> {
         let _library_guard = self.library_lock.lock().await;
+        if self
+            .repository
+            .get_download(task.id)
+            .await?
+            .is_none_or(|current| {
+                current.status != Status::Tagging || current.version != task.version
+            })
+        {
+            return Ok(());
+        }
         let file_metadata = fs::metadata(tagged).await.map_err(DownloadError::Io)?;
         let size = i64::try_from(file_metadata.len()).map_err(|_| ServiceError::SizeOverflow)?;
         let final_path = target.to_str().ok_or(DownloadError::InvalidFileName)?;
@@ -513,9 +523,18 @@ mod tests {
             .unwrap();
         assert_eq!(fs::read(&target).await.unwrap(), b"audio");
         assert!(!fs::try_exists(&tagged).await.unwrap());
-        let completed = repository.get_download(id).await.unwrap().unwrap();
-        assert_eq!(completed.status, Status::Completed);
-        assert_eq!(completed.path.as_deref(), target.to_str());
+        assert!(repository.get_download(id).await.unwrap().is_none());
+        let page = service.list_songs("", None, 10).await.unwrap();
+        assert_eq!(page.songs[0].provider.as_deref(), Some("test"));
+        assert_eq!(page.songs[0].track_id.as_deref(), Some("track"));
+        assert_eq!(page.songs[0].metadata.as_ref(), Some(&metadata));
+        assert_eq!(
+            repository
+                .add_download("test", "track", &metadata)
+                .await
+                .unwrap(),
+            None
+        );
         assert_eq!(service.count_songs().await.unwrap(), 1);
     }
 
@@ -526,6 +545,56 @@ mod tests {
         assert_eq!(
             published_target_path(Path::new("downloads"), "flac", "歌曲名", &artists),
             Path::new("downloads").join("主歌手").join("歌曲名.flac")
+        );
+    }
+
+    #[tokio::test]
+    async fn publication_keeps_existing_local_file_and_fails_the_task() {
+        let (directory, pool, service) = fixture().await;
+        let metadata = Metadata {
+            name: "track".into(),
+            artists: vec!["artist".into()],
+            album: String::new(),
+            album_artist: String::new(),
+            date: String::new(),
+            cover_url: String::new(),
+            track_number: String::new(),
+            disc_number: String::new(),
+        };
+        let repository = &service.repository;
+        let id = repository
+            .add_download("test", "track", &metadata)
+            .await
+            .unwrap()
+            .unwrap();
+        let ready = directory.path().join(format!(".download-{id}.ready.flac"));
+        let tagged = tagged_path(&ready);
+        fs::write(&tagged, b"downloaded audio").await.unwrap();
+        sqlx::query("UPDATE downloads SET status = 'tagging', path = ? WHERE id = ?")
+            .bind(ready.to_str().unwrap())
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let task = repository.get_download(id).await.unwrap().unwrap();
+        let target = song_path_for_download(&task, &ready).unwrap();
+        fs::create_dir_all(target.parent().unwrap()).await.unwrap();
+        fs::write(&target, b"existing local audio").await.unwrap();
+
+        let result = service
+            .execute_claimed(task, CancellationToken::new())
+            .await;
+        assert!(matches!(
+            result,
+            Err(ServiceError::Download(
+                crate::domain::error::DownloadError::TargetExists
+            ))
+        ));
+        assert_eq!(fs::read(&target).await.unwrap(), b"existing local audio");
+        assert_eq!(fs::read(&tagged).await.unwrap(), b"downloaded audio");
+        assert_eq!(
+            repository.get_download(id).await.unwrap().unwrap().status,
+            Status::Failed
         );
     }
 

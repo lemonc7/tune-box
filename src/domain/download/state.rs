@@ -18,7 +18,6 @@ impl Repository {
                 retry_count = retry_count + 1,
                 next_retry_at = ?,
                 error_message = ?,
-                finished_at = NULL,
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
               AND status IN ('resolving', 'downloading')
@@ -53,7 +52,6 @@ impl Repository {
                 retry_count = retry_count + 1,
                 next_retry_at = ?,
                 error_message = ?,
-                finished_at = NULL,
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
               AND status = 'tagging'
@@ -86,7 +84,6 @@ impl Repository {
             SET status = 'pending',
                 next_retry_at = NULL,
                 error_message = ?,
-                finished_at = NULL,
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
               AND status IN ('resolving', 'downloading')
@@ -117,7 +114,6 @@ impl Repository {
             SET status = 'downloaded',
                 next_retry_at = NULL,
                 error_message = ?,
-                finished_at = NULL,
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
               AND status = 'tagging'
@@ -149,7 +145,6 @@ impl Repository {
             SET status = 'failed',
                 next_retry_at = NULL,
                 error_message = ?,
-                finished_at = CURRENT_TIMESTAMP,
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
               AND status IN ('resolving', 'downloading', 'tagging')
@@ -172,15 +167,8 @@ impl Repository {
         let result = sqlx::query!(
             r#"
             UPDATE downloads
-            SET status = 'cancelled',
-                downloaded_bytes = 0,
-                total_bytes = NULL,
-                path = NULL,
-                next_retry_at = NULL,
-                finished_at = CURRENT_TIMESTAMP,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?
-              AND status NOT IN ('completed', 'failed', 'cancelled')
+            SET status = 'cancelling', updated_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND status NOT IN ('failed', 'cancelling')
             "#,
             id,
         )
@@ -220,7 +208,6 @@ impl Repository {
             SET status = 'pending',
                 next_retry_at = NULL,
                 error_message = NULL,
-                finished_at = NULL,
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
               AND status = 'paused'
@@ -244,10 +231,9 @@ impl Repository {
                 retry_count = 0,
                 next_retry_at = NULL,
                 error_message = NULL,
-                finished_at = NULL,
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
-              AND status IN ('failed', 'cancelled')
+              AND status = 'failed'
             "#,
             id,
         )
@@ -268,13 +254,32 @@ impl Repository {
             r#"
             DELETE FROM downloads
             WHERE id = ?
-              AND status IN ('completed', 'failed', 'cancelled')
+              AND status = 'failed'
             "#,
             id,
         )
         .execute(transaction)
         .await?;
         Ok(result.rows_affected() == 1)
+    }
+
+    pub(super) async fn cancelling_downloads(&self) -> Result<Vec<i64>, sqlx::Error> {
+        sqlx::query_scalar!("SELECT id FROM downloads WHERE status = 'cancelling'")
+            .fetch_all(&self.pool)
+            .await
+    }
+
+    pub(super) async fn remove_cancelling_download(&self, id: i64) -> Result<(), sqlx::Error> {
+        let result = sqlx::query!(
+            "DELETE FROM downloads WHERE id = ? AND status = 'cancelling'",
+            id
+        )
+        .execute(&self.pool)
+        .await?;
+        if result.rows_affected() == 1 {
+            self.notify_download_changed(id);
+        }
+        Ok(())
     }
 
     // 恢复数据库中执行到一半的下载任务状态
@@ -289,7 +294,6 @@ impl Repository {
                 version = version + 1,
                 next_retry_at = NULL,
                 error_message = '上一次执行意外中断，任务已恢复',
-                finished_at = NULL,
                 updated_at = CURRENT_TIMESTAMP
             WHERE status IN ('resolving', 'downloading', 'tagging')
             "#,
@@ -315,7 +319,6 @@ impl Repository {
                 END,
                 next_retry_at = NULL,
                 error_message = ?,
-                finished_at = NULL,
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
               AND version = ?

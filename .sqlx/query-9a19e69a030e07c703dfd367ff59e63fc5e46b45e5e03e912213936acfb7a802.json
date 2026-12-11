@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            DELETE FROM downloads\n            WHERE id = ?\n              AND status = 'tagging'\n              AND version = ?\n            RETURNING provider AS \"provider!\", track_id AS \"track_id!\"\n            ",
+  "describe": {
+    "columns": [
+      {
+        "name": "provider!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "downloads",
+            "name": "provider"
+          }
+        }
+      },
+      {
+        "name": "track_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "downloads",
+            "name": "track_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "9a19e69a030e07c703dfd367ff59e63fc5e46b45e5e03e912213936acfb7a802"
+}

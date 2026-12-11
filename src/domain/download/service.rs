@@ -2,9 +2,7 @@ use std::{path::Path, time::Duration};
 
 use crate::{
     domain::download::CreateDownloadRequest,
-    domain::download::{
-        Download, DownloadCategory, DownloadCursor, DownloadPage, DownloadSnapshot,
-    },
+    domain::download::{Download, DownloadCursor, DownloadPage, DownloadSnapshot},
     domain::music::Metadata,
 };
 use ::time::{Duration as TimeDuration, OffsetDateTime};
@@ -78,18 +76,29 @@ impl Service {
 
     pub(crate) async fn download_snapshot(
         &self,
-        category: DownloadCategory,
         before: Option<DownloadCursor>,
         limit: i64,
     ) -> Result<DownloadSnapshot, ServiceError> {
         Ok(self
             .repository
-            .download_snapshot(category, before, limit.clamp(1, 500))
+            .download_snapshot(before, limit.clamp(1, 500))
             .await?)
     }
 
     pub async fn cleanup_download_files(&self, id: i64) -> Result<(), ServiceError> {
         self.downloader.remove_task_files(id).await?;
+        Ok(())
+    }
+
+    pub(super) async fn cancel_download(&self, id: i64) -> Result<bool, sqlx::Error> {
+        // Serialize cancellation with publication of the final file.
+        let _library_guard = self.library_lock.lock().await;
+        self.repository.cancel_download(id).await
+    }
+
+    pub(super) async fn finish_cancellation(&self, id: i64) -> Result<(), ServiceError> {
+        self.cleanup_download_files(id).await?;
+        self.repository.remove_cancelling_download(id).await?;
         Ok(())
     }
 
@@ -433,6 +442,7 @@ fn is_retryable(error: &ServiceError) -> bool {
             | ServiceError::Download(
                 DownloadError::InvalidUrl
                     | DownloadError::InvalidFileName
+                    | DownloadError::TargetExists
                     | DownloadError::TooLarge,
             )
             | ServiceError::Tag(TagError::InvalidCoverUrl | TagError::UnsupportedCoverFormat)

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM downloads WHERE id = ? AND status = 'cancelling'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "135851c3f3b0ded31e7026228e29ec0d270780960e7e30cb0d2887da941a20b2"
+}

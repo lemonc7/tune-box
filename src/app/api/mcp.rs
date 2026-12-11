@@ -130,7 +130,7 @@ impl MusicMcp {
             tracing::info!(task_id = id, "MCP 已将下载任务加入队列");
             Ok(format!("下载任务 {id} 已加入队列"))
         } else {
-            Ok("下载任务已存在".to_owned())
+            Ok("歌曲已入库或下载任务已存在".to_owned())
         }
     }
 
@@ -233,7 +233,7 @@ impl MusicMcp {
         task_result(self.manager.cancel(args.id).await, "已取消")
     }
 
-    #[tool(description = "重新执行失败或已取消的下载任务。")]
+    #[tool(description = "重新执行失败的下载任务。")]
     async fn retry_download(
         &self,
         Parameters(args): Parameters<TaskArgs>,
@@ -252,7 +252,7 @@ impl MusicMcp {
         Ok(format!("同步完成，共 {count} 首歌曲"))
     }
 
-    #[tool(description = "只删除终态下载历史，不删除音乐文件。")]
+    #[tool(description = "删除失败的下载任务并清理临时文件。")]
     async fn delete_download(
         &self,
         Parameters(args): Parameters<TaskArgs>,
@@ -263,17 +263,17 @@ impl MusicMcp {
             .await
             .map_err(|error| error.to_string())?;
         if deleted {
-            tracing::info!(task_id = args.id, "MCP 已删除下载历史");
+            tracing::info!(task_id = args.id, "MCP 已删除失败任务");
         }
         Ok(if deleted {
-            "已删除下载历史"
+            "已删除失败任务"
         } else {
             "任务不存在或当前状态不能删除"
         }
         .to_owned())
     }
 
-    #[tool(description = "删除曲库歌曲、本地文件及关联下载记录。")]
+    #[tool(description = "删除曲库歌曲及本地文件。")]
     async fn delete_song(&self, Parameters(args): Parameters<TaskArgs>) -> Result<String, String> {
         let deleted = self
             .service

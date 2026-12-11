@@ -1,8 +1,7 @@
 use crate::{
     db::Repository,
     domain::download::{
-        Download, DownloadAction, DownloadCategory, DownloadCursor, DownloadSnapshot, DownloadTask,
-        Status,
+        Download, DownloadAction, DownloadCursor, DownloadSnapshot, DownloadTask, Status,
     },
     domain::music::Metadata,
 };
@@ -79,25 +78,18 @@ impl Repository {
                 track_id,
                 metadata
             )
-            VALUES (?, ?, ?)
-            ON CONFLICT(provider, track_id)
-            DO UPDATE SET
-                metadata = excluded.metadata,
-                status = 'pending',
-                downloaded_bytes = 0,
-                total_bytes = NULL,
-                retry_count = 0,
-                next_retry_at = NULL,
-                path = NULL,
-                error_message = NULL,
-                finished_at = NULL,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE downloads.status = 'cancelled'
+            SELECT ?, ?, ?
+            WHERE NOT EXISTS (
+                SELECT 1 FROM songs WHERE provider = ? AND track_id = ?
+            )
+            ON CONFLICT(provider, track_id) DO NOTHING
             RETURNING id
             "#,
             provider,
             track_id,
             metadata,
+            provider,
+            track_id,
         )
         .fetch_optional(&self.pool)
         .await?;
@@ -128,7 +120,7 @@ impl Repository {
                 path,
                 error_message
             FROM downloads
-            WHERE id < ?
+            WHERE id < ? AND status != 'cancelling'
             ORDER BY id DESC
             LIMIT ?
             "#,
@@ -141,68 +133,35 @@ impl Repository {
 
     pub(crate) async fn download_snapshot(
         &self,
-        category: DownloadCategory,
         before: Option<DownloadCursor>,
         limit: i64,
     ) -> Result<DownloadSnapshot, sqlx::Error> {
-        let mut tx = self.pool.begin().await?;
-        let sort_time = match category {
-            DownloadCategory::Queue => format!("CAST({CATEGORY_SQL} AS TEXT)"),
-            DownloadCategory::History => "COALESCE(finished_at, created_at)".to_owned(),
-            _ => "''".to_owned(),
-        };
         let mut query = sqlx::QueryBuilder::new(format!(
             "SELECT id, version, provider, metadata, status, downloaded_bytes, total_bytes,
                     CAST(strftime('%s', next_retry_at) AS INTEGER) AS next_retry_at,
-                    retry_count, path IS NOT NULL AS reuse_audio, error_message, {sort_time} AS sort_time
-             FROM downloads WHERE {CATEGORY_SQL}"
+                    retry_count, path IS NOT NULL AS reuse_audio, error_message,
+                    {CATEGORY_SQL} AS status_group
+             FROM downloads WHERE {CATEGORY_SQL} < 2"
         ));
-        query.push(match category {
-            DownloadCategory::Active => " = 0",
-            DownloadCategory::Attention => " = 1",
-            DownloadCategory::History => " = 2",
-            DownloadCategory::Queue => " < 2",
-        });
         if let Some(before) = before {
-            match category {
-                DownloadCategory::Queue => query
-                    .push(" AND ")
-                    .push(CATEGORY_SQL)
-                    .push(" >= CAST(")
-                    .push_bind(before.sort_time.clone())
-                    .push(" AS INTEGER) AND (")
-                    .push(CATEGORY_SQL)
-                    .push(" > CAST(")
-                    .push_bind(before.sort_time)
-                    .push(" AS INTEGER) OR id < ")
-                    .push_bind(before.id)
-                    .push(")"),
-                DownloadCategory::History => query
-                    .push(" AND (")
-                    .push(&sort_time)
-                    .push(", id) < (")
-                    .push_bind(before.sort_time)
-                    .push(", ")
-                    .push_bind(before.id)
-                    .push(")"),
-                _ => query.push(" AND id < ").push_bind(before.id),
-            };
+            query
+                .push(" AND status_group >= ")
+                .push_bind(before.group)
+                .push(" AND (status_group > ")
+                .push_bind(before.group)
+                .push(" OR id < ")
+                .push_bind(before.id)
+                .push(")");
         }
-        query.push(" ORDER BY ");
-        match category {
-            DownloadCategory::Queue => query.push(CATEGORY_SQL).push(" ASC, "),
-            DownloadCategory::History => query.push(&sort_time).push(" DESC, "),
-            _ => &mut query,
-        };
-        query.push("id DESC LIMIT ").push_bind(limit + 1);
-        let mut rows: Vec<DownloadTaskRow> = query.build_query_as().fetch_all(&mut *tx).await?;
-        let attention_count = count_attention_downloads(&mut tx).await?;
-        tx.commit().await?;
+        query
+            .push(" ORDER BY status_group, id DESC LIMIT ")
+            .push_bind(limit + 1);
+        let mut rows: Vec<DownloadTaskRow> = query.build_query_as().fetch_all(&self.pool).await?;
         let has_more = rows.len() > limit as usize;
         rows.truncate(limit as usize);
         let next_cursor = if has_more {
             rows.last().map(|row| DownloadCursor {
-                sort_time: row.sort_time.clone(),
+                group: row.status_group,
                 id: row.id,
             })
         } else {
@@ -211,7 +170,6 @@ impl Repository {
         Ok(DownloadSnapshot {
             tasks: rows.into_iter().map(Into::into).collect(),
             next_cursor,
-            attention_count,
         })
     }
 
@@ -236,7 +194,6 @@ impl Repository {
                 END,
                 version = version + 1,
                 next_retry_at = NULL,
-                finished_at = NULL,
                 error_message = NULL,
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = (
@@ -388,7 +345,7 @@ struct DownloadTaskRow {
     retry_count: i64,
     reuse_audio: bool,
     error_message: Option<String>,
-    sort_time: String,
+    status_group: i64,
 }
 
 impl From<DownloadTaskRow> for DownloadTask {

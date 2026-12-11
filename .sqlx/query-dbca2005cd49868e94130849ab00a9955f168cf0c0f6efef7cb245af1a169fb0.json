@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            INSERT INTO songs (path, name, size, provider, track_id, metadata)\n            VALUES (?, ?, ?, ?, ?, ?)\n            ON CONFLICT(path) DO UPDATE SET\n                name = excluded.name,\n                size = excluded.size,\n                provider = excluded.provider,\n                track_id = excluded.track_id,\n                metadata = excluded.metadata,\n                updated_at = CURRENT_TIMESTAMP\n            RETURNING id\n            ",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "songs",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "dbca2005cd49868e94130849ab00a9955f168cf0c0f6efef7cb245af1a169fb0"
+}

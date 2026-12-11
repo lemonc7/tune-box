@@ -1,14 +1,7 @@
 .github/
 
-target/
-data/
-downloads/
-.env
-data.db
-data.db-*
-config/config.toml
-
 .dockerignore
 .gitignore
 Dockerfile
 config.example.toml
+docker-compose.yaml

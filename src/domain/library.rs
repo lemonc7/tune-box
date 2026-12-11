@@ -10,6 +10,8 @@ pub struct Song {
     pub id: i64,
     pub name: String,
     pub artists: Vec<String>,
+    pub provider: Option<String>,
+    pub track_id: Option<String>,
     pub metadata: Option<Metadata>,
     pub extension: String,
     pub size: i64,

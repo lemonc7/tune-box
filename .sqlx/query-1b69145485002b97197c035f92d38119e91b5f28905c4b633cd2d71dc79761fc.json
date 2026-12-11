@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            UPDATE downloads\n            SET status = 'cancelling', updated_at = CURRENT_TIMESTAMP\n            WHERE id = ? AND status NOT IN ('failed', 'cancelling')\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "1b69145485002b97197c035f92d38119e91b5f28905c4b633cd2d71dc79761fc"
+}

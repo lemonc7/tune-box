@@ -9,6 +9,9 @@ on:
 permissions:
   contents: read
 
+env:
+  IMAGE_REPOSITORY: lemonc7/tune-box
+
 jobs:
   build:
     name: Build and push amd64 image
@@ -17,7 +20,64 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      - name: Prepare image metadata
+        id: metadata
+        shell: bash
+        run: |
+          publish_latest=false
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$ ]]; then
+              echo "Use a version tag such as v0.7.4 or v0.7.4-rc.1" >&2
+              exit 1
+            fi
+            version="${GITHUB_REF_NAME#v}"
+            if [[ "$version" != *-* ]]; then
+              publish_latest=true
+            fi
+          else
+            version="dev-${GITHUB_SHA::7}"
+          fi
+          echo "image=${IMAGE_REPOSITORY}:${version}" >> "$GITHUB_OUTPUT"
+          echo "publish_latest=${publish_latest}" >> "$GITHUB_OUTPUT"
+
       - uses: docker/setup-buildx-action@v4
+
+      - name: Build and load image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          tags: ${{ steps.metadata.outputs.image }}
+          load: true
+          cache-from: type=gha,scope=tune-box-amd64
+          cache-to: type=gha,mode=max,scope=tune-box-amd64
+          provenance: false
+
+      - name: Verify the image starts and serves web assets
+        shell: bash
+        env:
+          IMAGE: ${{ steps.metadata.outputs.image }}
+        run: |
+          container=$(docker run --detach --publish 127.0.0.1::8080 \
+            --mount "type=bind,source=$PWD/config.example.toml,target=/app/config/config.toml,readonly" \
+            "$IMAGE")
+          trap 'status=$?; if ((status != 0)); then docker logs "$container"; fi; docker rm --force "$container" >/dev/null' EXIT
+
+          base_url="http://$(docker port "$container" 8080/tcp)"
+          home="$RUNNER_TEMP/tune-box-home.html"
+          curl --fail --silent --show-error --max-time 5 --retry 15 --retry-delay 1 \
+            --retry-connrefused --output "$home" "$base_url/"
+          curl --fail --silent --show-error --max-time 5 --output /dev/null "$base_url/api/downloads"
+
+          assets=$(grep -oE '/_topcoat/assets/[A-Za-z0-9._-]+\.(css|js)' "$home" | sort -u)
+          grep -q '\.css$' <<< "$assets"
+          grep -q '\.js$' <<< "$assets"
+          while IFS= read -r asset; do
+            curl --fail --silent --show-error --max-time 5 --output /dev/null "$base_url$asset"
+          done <<< "$assets"
+
+          docker stop --time 45 "$container"
+          test "$(docker inspect --format '{{.State.ExitCode}}' "$container")" = 0
 
       - name: Log in to Docker Hub
         uses: docker/login-action@v3
@@ -25,25 +85,14 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Prepare image metadata
-        id: metadata
+      - name: Push the verified image
+        shell: bash
+        env:
+          IMAGE: ${{ steps.metadata.outputs.image }}
+          PUBLISH_LATEST: ${{ steps.metadata.outputs.publish_latest }}
         run: |
-          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            version="${GITHUB_REF_NAME#v}"
-          else
-            version="dev-${GITHUB_SHA::7}"
+          docker push "$IMAGE"
+          if [[ "$PUBLISH_LATEST" == true ]]; then
+            docker tag "$IMAGE" "$IMAGE_REPOSITORY:latest"
+            docker push "$IMAGE_REPOSITORY:latest"
           fi
-          echo "version=${version}" >> "${GITHUB_OUTPUT}"
-
-      - name: Build and push image
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          platforms: linux/amd64
-          tags: |
-            lemonc7/tune-box:${{ steps.metadata.outputs.version }}
-            lemonc7/tune-box:latest
-          push: true
-          cache-from: type=gha,scope=tune-box-amd64
-          cache-to: type=gha,mode=max,scope=tune-box-amd64
-          provenance: false

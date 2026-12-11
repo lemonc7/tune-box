@@ -23,31 +23,19 @@ pub enum Status {
     Downloaded,
     Tagging,
     Paused,
-    Completed,
     Failed,
-    Cancelled,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum DownloadCategory {
-    Active,
-    Attention,
-    History,
-    Queue,
+    Cancelling,
 }
 
 #[derive(Debug, Serialize)]
 pub(crate) struct DownloadSnapshot {
     pub tasks: Vec<DownloadTask>,
     pub next_cursor: Option<DownloadCursor>,
-    pub attention_count: i64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct DownloadCursor {
-    // For the queue, this carries the status group instead of a timestamp.
-    pub sort_time: String,
+    pub group: i64,
     pub id: i64,
 }
 
@@ -112,15 +100,8 @@ impl DownloadAction {
                 Status::Pending | Status::Resolving | Status::Downloading
             ),
             Self::Resume => status == Status::Paused,
-            Self::Cancel => !matches!(
-                status,
-                Status::Completed | Status::Failed | Status::Cancelled
-            ),
-            Self::Retry => matches!(status, Status::Failed | Status::Cancelled),
-            Self::Delete => matches!(
-                status,
-                Status::Completed | Status::Failed | Status::Cancelled
-            ),
+            Self::Cancel => !matches!(status, Status::Failed | Status::Cancelling),
+            Self::Retry | Self::Delete => status == Status::Failed,
         }
     }
 }

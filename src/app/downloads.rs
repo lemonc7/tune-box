@@ -73,6 +73,6 @@ pub(crate) async fn create_download(cx: &Cx, request: CreateDownloadRequest) -> 
         tracing::info!(task_id = id, "下载任务已加入队列");
         Ok("已加入下载队列".to_owned())
     } else {
-        Ok("下载任务已存在".to_owned())
+        Ok("歌曲已入库或下载任务已存在".to_owned())
     }
 }

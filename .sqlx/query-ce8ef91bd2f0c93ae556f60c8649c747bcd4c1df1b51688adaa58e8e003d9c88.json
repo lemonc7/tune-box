@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            INSERT INTO downloads (\n                provider,\n                track_id,\n                metadata\n            )\n            SELECT ?, ?, ?\n            WHERE NOT EXISTS (\n                SELECT 1 FROM songs WHERE provider = ? AND track_id = ?\n            )\n            ON CONFLICT(provider, track_id) DO NOTHING\n            RETURNING id\n            ",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "downloads",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ce8ef91bd2f0c93ae556f60c8649c747bcd4c1df1b51688adaa58e8e003d9c88"
+}

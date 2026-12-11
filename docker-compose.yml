@@ -3,6 +3,7 @@ services:
     image: lemonc7/tune-box:latest
     container_name: tune-box
     restart: unless-stopped
+    stop_grace_period: 45s
     depends_on:
       - ncm-api
     environment:

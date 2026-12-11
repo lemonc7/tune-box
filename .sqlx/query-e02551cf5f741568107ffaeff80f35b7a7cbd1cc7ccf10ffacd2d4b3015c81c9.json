@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            UPDATE downloads\n            SET status = 'pending',\n                next_retry_at = NULL,\n                error_message = ?,\n                updated_at = CURRENT_TIMESTAMP\n            WHERE id = ?\n              AND status IN ('resolving', 'downloading')\n              AND version = ?\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "e02551cf5f741568107ffaeff80f35b7a7cbd1cc7ccf10ffacd2d4b3015c81c9"
+}

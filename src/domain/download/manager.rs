@@ -149,14 +149,14 @@ impl Manager {
                             let _ = reply.send(result.map_err(ManagerError::from));
                         }
                         Some(ManagerCommand::Cancel { id, reply }) => {
-                            let result = self.repository.cancel_download(id).await;
+                            let result = self.service.cancel_download(id).await;
                             if matches!(result, Ok(true)) {
                                 if let Some(token) = running_tokens.get(&id) {
                                     // 等待文件句柄关闭，并处理写标签期间生成的文件。
                                     cleanup_after_exit.insert(id);
                                     token.cancel();
                                 } else {
-                                    self.cleanup_cancelled(id).await;
+                                    self.finish_cancellation(id).await;
                                 }
                             }
                             let _ = reply.send(result.map_err(ManagerError::from));
@@ -190,7 +190,7 @@ impl Manager {
                         if let Some(&(id, _)) = worker_tasks.get(&worker_id)
                             && cleanup_after_exit.remove(&id)
                         {
-                            self.cleanup_cancelled(id).await;
+                            self.finish_cancellation(id).await;
                         }
                     }
                     // Option<Result<(tokio_task_id, returned_value), JoinError>>
@@ -249,7 +249,17 @@ impl Manager {
                 }
                 // 定时器
                 _ = ticker.tick(), if !shutting_down => {
-                    // 回到循环顶部，定期扫描数据库兜底。
+                    // 重启后继续清理中断的取消操作，也重试之前失败的清理。
+                    match self.repository.cancelling_downloads().await {
+                        Ok(ids) => {
+                            for id in ids {
+                                if !running_tokens.contains_key(&id) {
+                                    self.finish_cancellation(id).await;
+                                }
+                            }
+                        }
+                        Err(error) => tracing::warn!(%error, "查询待清理的下载任务失败"),
+                    }
                 }
             }
         }
@@ -264,9 +274,9 @@ impl Manager {
         Ok(())
     }
 
-    async fn cleanup_cancelled(&self, id: i64) {
-        if let Err(error) = self.service.cleanup_download_files(id).await {
-            tracing::warn!(task_id = id, %error, "清理已取消任务的临时文件失败");
+    async fn finish_cancellation(&self, id: i64) {
+        if let Err(error) = self.service.finish_cancellation(id).await {
+            tracing::warn!(task_id = id, %error, "清理取消任务失败");
         }
     }
 
@@ -450,7 +460,14 @@ mod tests {
         assert!(manager.command_rx.is_empty());
 
         assert!(repository.cancel_download(id).await.unwrap());
-        assert_eq!(handle.enqueue_download(request).await.unwrap(), Some(id));
+        assert_eq!(
+            handle.enqueue_download(request.clone()).await.unwrap(),
+            None
+        );
+        assert!(manager.command_rx.is_empty());
+        manager.service.finish_cancellation(id).await.unwrap();
+        let new_id = handle.enqueue_download(request).await.unwrap().unwrap();
+        assert!(new_id > id);
         assert!(matches!(
             manager.command_rx.try_recv(),
             Ok(ManagerCommand::Wake)
@@ -461,7 +478,8 @@ mod tests {
     async fn resume_and_retry_schedule_workers_without_an_extra_wake() {
         use crate::domain::download::Status;
 
-        let (mut manager, handle, repository) = fixture(std::env::temp_dir()).await;
+        let directory = tempfile::tempdir().unwrap();
+        let (mut manager, handle, repository) = fixture(directory.path()).await;
         manager.poll_interval = Duration::from_secs(3600);
         let resumed = repository
             .add_download("missing", "1", &metadata())
@@ -474,7 +492,14 @@ mod tests {
             .unwrap()
             .unwrap();
         repository.pause_download(resumed).await.unwrap();
-        repository.cancel_download(retried).await.unwrap();
+        let worker = repository.claim_next(&[]).await.unwrap().unwrap();
+        assert_eq!(worker.id, retried);
+        assert!(
+            repository
+                .mark_failed(retried, worker.version, "failure")
+                .await
+                .unwrap()
+        );
         let mut changed = repository.download_events().subscribe();
         let task = tokio::spawn(manager.run());
 
@@ -510,6 +535,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancellation_removes_task_and_temporary_files_after_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let (manager, handle, repository) = fixture(directory.path()).await;
+        let id = repository
+            .add_download("missing", "1", &metadata())
+            .await
+            .unwrap()
+            .unwrap();
+        let temporary = directory.path().join(format!(".download-{id}.part"));
+        tokio::fs::write(&temporary, b"partial").await.unwrap();
+        repository.cancel_download(id).await.unwrap();
+        let mut events = repository.download_events().subscribe();
+        let task = tokio::spawn(manager.run());
+        tokio::time::timeout(Duration::from_secs(1), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(repository.get_download(id).await.unwrap().is_none());
+        assert!(!temporary.exists());
+        handle.shutdown();
+        task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
     async fn shutdown_bypasses_a_full_command_queue() {
         let (manager, handle, _) = fixture(std::env::temp_dir()).await;
         for _ in 0..handle.command_tx.max_capacity() {
@@ -532,7 +581,13 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        repository.cancel_download(id).await.unwrap();
+        let worker = repository.claim_next(&[]).await.unwrap().unwrap();
+        assert!(
+            repository
+                .mark_failed(id, worker.version, "failure")
+                .await
+                .unwrap()
+        );
         let temporary = directory.path().join(format!(".download-{id}.part"));
         tokio::fs::create_dir(&temporary).await.unwrap();
         let task = tokio::spawn(manager.run());

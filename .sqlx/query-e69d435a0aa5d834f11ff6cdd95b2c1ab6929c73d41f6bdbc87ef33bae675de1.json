@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            UPDATE downloads\n            SET status = 'downloaded',\n                retry_count = retry_count + 1,\n                next_retry_at = ?,\n                error_message = ?,\n                updated_at = CURRENT_TIMESTAMP\n            WHERE id = ?\n              AND status = 'tagging'\n              AND version = ?\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "e69d435a0aa5d834f11ff6cdd95b2c1ab6929c73d41f6bdbc87ef33bae675de1"
+}
