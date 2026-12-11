@@ -14,10 +14,13 @@ use serde_json::Value;
 
 use crate::{
     domain::error::ProviderError,
-    domain::music::provider::{Provider, ResolvedResource, USER_AGENT, decode_json_response},
+    domain::music::provider::{
+        Provider, ResolvePurpose, ResolvedResource, USER_AGENT, decode_json_response, parse_api_url,
+    },
 };
 
-const COVER_URL: &str = "https://img3.kuwo.cn/star/albumcover/500/";
+const PROVIDER_ID: &str = "kuwo";
+const COVER_BASE_URL: &str = "https://img3.kuwo.cn/star/albumcover/500/";
 const ALBUM_INFO_CONCURRENCY: usize = 6;
 const MAX_ALBUM_INFO_PER_SEARCH: usize = 30;
 const ALBUM_CACHE_CAPACITY: u64 = 1024;
@@ -26,10 +29,10 @@ const ALBUM_CACHE_TTL: Duration = Duration::from_secs(6 * 60 * 60);
 
 pub struct KuwoProvider {
     client: reqwest::Client,
-    search_url: reqwest::Url,
-    resolve_url: reqwest::Url,
-    lyric_url: reqwest::Url,
-    album_cache: Cache<String, AlbumMetadata>,
+    search_url: reqwest::Url,                  // 搜索接口地址, 也用来查专辑
+    resolve_url: reqwest::Url,                 // 根据歌曲ID获取音频地址的接口
+    lyric_url: reqwest::Url,                   // 歌词接口地址
+    album_cache: Cache<String, AlbumMetadata>, // 专辑ID -> 专辑资料
 }
 
 #[derive(Debug, Clone, Default)]
@@ -59,9 +62,9 @@ impl KuwoProvider {
 
         Ok(Self {
             client,
-            search_url: parse_url(search_url, "酷我搜索API")?,
-            resolve_url: parse_url(resolve_url, "酷我解析API")?,
-            lyric_url: parse_url(lyric_url, "酷我歌词API")?,
+            search_url: parse_api_url(search_url, "酷我搜索API")?,
+            resolve_url: parse_api_url(resolve_url, "酷我解析API")?,
+            lyric_url: parse_api_url(lyric_url, "酷我歌词API")?,
             album_cache,
         })
     }
@@ -70,36 +73,40 @@ impl KuwoProvider {
         let resp = self
             .client
             .get(url)
-            .header(reqwest::header::USER_AGENT, USER_AGENT)
-            .header(reqwest::header::REFERER, "https://www.kuwo.cn/")
-            .send()
-            .await?
-            .error_for_status()?;
+            .header(header::USER_AGENT, USER_AGENT) // 设置客户端标识
+            .header(header::REFERER, "https://www.kuwo.cn/") // 设置来源头
+            .send() // 发送请求
+            .await? // 等待响应
+            .error_for_status()?; // 出错提前返回
+
         decode_json_response(resp, "酷我API").await
     }
 
-    // 获取发布时间、专辑艺人和曲目序号
+    // 发请求查专辑, 获取发布时间、专辑艺人和曲目序号
     async fn fetch_album_info(&self, album_id: &str) -> Result<AlbumMetadata, ProviderError> {
         let mut url = self.search_url.clone();
         {
             let mut params = url.query_pairs_mut();
             params
-                .append_pair("pn", "0")
-                .append_pair("rn", "100")
-                .append_pair("albumid", album_id)
-                .append_pair("stype", "albuminfo")
+                .append_pair("pn", "0") // 页码
+                .append_pair("rn", "100") // 上限
+                .append_pair("albumid", album_id) // 专辑ID
+                .append_pair("stype", "albuminfo") // 类型: 查专辑
                 .append_pair("showall", "1")
                 .append_pair("pcjson", "1")
                 .append_pair("encoding", "utf8");
         }
-        let info: AlbumInfo = self.get_json(url).await?;
+
+        let info = self.get_json(url).await?;
         Ok(album_metadata(info))
     }
 
+    // 查询专辑信息, 优先返回缓存
     async fn album_info(&self, album_id: &str) -> AlbumMetadata {
         // 同一专辑的并发请求共用一次获取，失败时使用搜索结果并允许下次重试。
         self.album_cache
             .try_get_with_by_ref(album_id, async {
+                // 没有缓存就查询, 并保存结果
                 tokio::time::timeout(ALBUM_INFO_REQUEST_TIMEOUT, self.fetch_album_info(album_id))
                     .await
                     .map_err(|_| ProviderError::InvalidResponse("获取专辑信息超时".into()))?
@@ -107,16 +114,38 @@ impl KuwoProvider {
             .await
             .unwrap_or_else(|error| {
                 tracing::debug!(album_id, %error, "获取专辑信息失败，暂时使用搜索结果元数据");
+                // 没有查到, 返回空专辑信息
                 AlbumMetadata::default()
             })
+    }
+
+    async fn search_albums(&self, tracks: &[Track]) -> HashMap<String, AlbumMetadata> {
+        let mut seen_album_ids = HashSet::new();
+        let album_ids = tracks
+            .iter()
+            .map(|track| track.album_id.trim())
+            .filter(|&id| !id.is_empty() && id != "0" && seen_album_ids.insert(id))
+            .take(MAX_ALBUM_INFO_PER_SEARCH)
+            .map(ToOwned::to_owned)
+            .collect::<Vec<_>>();
+
+        stream::iter(album_ids)
+            .map(|id| async move {
+                let info = self.album_info(&id).await;
+                (id, info)
+            })
+            .buffer_unordered(ALBUM_INFO_CONCURRENCY)
+            .collect()
+            .await
     }
 }
 
 #[async_trait]
 impl Provider for KuwoProvider {
     fn id(&self) -> &'static str {
-        "kuwo"
+        PROVIDER_ID
     }
+
     async fn search(
         &self,
         query: &str,
@@ -150,69 +179,22 @@ impl Provider for KuwoProvider {
                 .append_pair("ft", "music");
         }
 
-        let resp: SearchResponse = self.get_json(url).await?;
-
-        let mut seen_album_ids = HashSet::new();
-        let album_ids = resp
-            .abs_list
-            .iter()
-            .map(|item| item.album_id.trim())
-            .filter(|&album_id| is_valid_album_id(album_id))
-            .filter(|&album_id| seen_album_ids.insert(album_id))
-            .take(MAX_ALBUM_INFO_PER_SEARCH)
-            .map(ToOwned::to_owned)
-            .collect::<Vec<_>>();
-
-        let album_infos = stream::iter(album_ids)
-            .map(|album_id| async move {
-                let info = self.album_info(&album_id).await;
-                (album_id, info)
+        let SearchResponse { total, abs_list } = self.get_json(url).await?;
+        let albums = self.search_albums(&abs_list).await;
+        let tracks = abs_list
+            .into_iter()
+            .map(|track| {
+                let album = albums.get(track.album_id.trim());
+                into_search_track(track, album)
             })
-            .buffer_unordered(ALBUM_INFO_CONCURRENCY)
-            .collect::<HashMap<_, _>>()
-            .await;
-
-        let mut tracks = Vec::with_capacity(resp.abs_list.len());
-        for item in resp.abs_list {
-            let id = item.music_rid.trim_start_matches("MUSIC_").to_string();
-            let mut album_date = String::new();
-            let mut album_artist = item.album_artist;
-            let mut track_number = String::new();
-
-            if let Some(info) = album_infos.get(item.album_id.trim()) {
-                album_date = info.date.clone();
-                if !info.artist.is_empty() {
-                    album_artist = info.artist.clone();
-                }
-                if let Some(metadata) = info.tracks.get(&id) {
-                    if !metadata.date.is_empty() {
-                        album_date.clone_from(&metadata.date);
-                    }
-                    track_number.clone_from(&metadata.track_number);
-                }
-            }
-
-            tracks.push(SearchTrack {
-                id,
-                provider: self.id().to_string(),
-                name: item.name,
-                artists: split_non_empty(&item.artist, "&"),
-                album: item.album,
-                album_artist,
-                date: album_date,
-                cover_url: cover_url(&item.album_picture),
-                track_number,
-                // 酷我 albuminfo 不提供碟号，多碟专辑的 track 也是连续编号，无法可靠推断。
-                disc_number: String::new(),
-            });
-        }
+            .collect();
 
         Ok(MusicResult {
             provider: self.id().to_string(),
             query: query.to_string(),
             page,
             limit,
-            total: resp.total,
+            total,
             tracks,
         })
     }
@@ -220,8 +202,12 @@ impl Provider for KuwoProvider {
     async fn resolve(
         &self,
         track_id: &str,
-        quality_id: &str,
+        purpose: ResolvePurpose,
     ) -> Result<ResolvedResource, ProviderError> {
+        let quality_id = match purpose {
+            ResolvePurpose::Preview => "320kmp3",
+            ResolvePurpose::Download => "2000kflac",
+        };
         let mut url = self.resolve_url.clone();
         {
             let mut params = url.query_pairs_mut();
@@ -230,16 +216,17 @@ impl Provider for KuwoProvider {
                 .append_pair("user", "0")
                 .append_pair("source", "kwplayer_ar_5.0.0.0_B_jiakong_vh.apk")
                 .append_pair("type", "convert_url_with_sign")
-                .append_pair("rid", track_id)
-                .append_pair("br", quality_id);
+                .append_pair("rid", track_id) // 歌曲ID
+                .append_pair("br", quality_id); // 音质
         }
 
-        let resp: ResolvedResponse = self.get_json(url).await?;
+        let resp = self.get_json::<ResolvedResponse>(url).await?;
         if resp.data.url.is_empty() {
             return Err(ProviderError::InvalidResponse(
                 "资源下载url为空".to_string(),
             ));
         }
+
         Ok(ResolvedResource {
             url: resp.data.url,
             headers: HashMap::from([(header::USER_AGENT.to_string(), USER_AGENT.to_string())]),
@@ -252,10 +239,12 @@ impl Provider for KuwoProvider {
             let mut params = url.query_pairs_mut();
             params.append_pair("musicId", track_id);
         }
-        let resp: LyricResponse = self.get_json(url).await?;
+
+        let resp = self.get_json::<LyricResponse>(url).await?;
+
         let mut lyrics = String::new();
         for line in resp.data.lines {
-            let seconds: f64 = match line.time.parse() {
+            let seconds = match line.time.parse::<f64>() {
                 Ok(v) if v >= 0.0 => v,
                 _ => continue,
             };
@@ -270,6 +259,7 @@ impl Provider for KuwoProvider {
                 line.text,
             );
         }
+
         Ok(lyrics.trim().to_string())
     }
 }
@@ -411,20 +401,38 @@ where
     })
 }
 
-fn parse_url(value: &str, name: &str) -> Result<reqwest::Url, ProviderError> {
-    let url = reqwest::Url::parse(value)
-        .map_err(|error| ProviderError::InvalidArgument(format!("解析{name}地址失败: {error}")))?;
+fn into_search_track(track: Track, album: Option<&AlbumMetadata>) -> SearchTrack {
+    let id = track.music_rid.trim_start_matches("MUSIC_");
+    let mut date = String::new();
+    let mut album_artist = track.album_artist;
+    let mut track_number = String::new();
 
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err(ProviderError::InvalidArgument(format!(
-            "{name}只允许HTTP或HTTPS地址"
-        )));
+    if let Some(album) = album {
+        date.clone_from(&album.date);
+        if !album.artist.is_empty() {
+            album_artist.clone_from(&album.artist);
+        }
+        if let Some(metadata) = album.tracks.get(id) {
+            if !metadata.date.is_empty() {
+                date.clone_from(&metadata.date);
+            }
+            track_number.clone_from(&metadata.track_number);
+        }
     }
-    Ok(url)
-}
 
-fn is_valid_album_id(album_id: &str) -> bool {
-    !album_id.is_empty() && album_id != "0"
+    SearchTrack {
+        id: id.to_owned(),
+        provider: PROVIDER_ID.to_owned(),
+        name: track.name,
+        artists: split_non_empty(&track.artist, "&"),
+        album: track.album,
+        album_artist,
+        date,
+        cover_url: cover_url(&track.album_picture),
+        track_number,
+        // 酷我 albuminfo 不提供碟号，多碟专辑的 track 也是连续编号。
+        disc_number: String::new(),
+    }
 }
 
 fn split_non_empty(value: &str, separator: &str) -> Vec<String> {
@@ -449,7 +457,7 @@ fn cover_url(path: &str) -> String {
     p = p.strip_prefix('/').unwrap_or(p);
     p = p.strip_prefix("120/").unwrap_or(p);
 
-    format!("{}{}", COVER_URL, p)
+    format!("{}{}", COVER_BASE_URL, p)
 }
 
 #[cfg(test)]
@@ -531,5 +539,27 @@ mod tests {
         assert_eq!(metadata.tracks["5886682"].date, "1993-05-14");
         assert_eq!(metadata.tracks["123"].track_number, "7");
         assert_eq!(metadata.tracks["123"].date, "1993-05-15");
+
+        let track_json = r#"{
+            "MUSICRID":"MUSIC_5886682",
+            "NAME":"歌曲标题",
+            "ARTIST":"Beyond & 客串歌手",
+            "ALBUM":"专辑标题",
+            "ALBUMID":"123",
+            "AARTIST":"搜索结果中的专辑艺人",
+            "web_albumpic_short":"/120/cover.jpg"
+        }"#;
+        let track = into_search_track(serde_json::from_str(track_json).unwrap(), Some(&metadata));
+        assert_eq!(track.id, "5886682");
+        assert_eq!(track.artists, ["Beyond", "客串歌手"]);
+        assert_eq!(track.album_artist, "Beyond");
+        assert_eq!(track.date, "1993-05-14");
+        assert_eq!(track.track_number, "6");
+        assert_eq!(track.cover_url, format!("{COVER_BASE_URL}cover.jpg"));
+
+        let fallback = into_search_track(serde_json::from_str(track_json).unwrap(), None);
+        assert_eq!(fallback.album_artist, "搜索结果中的专辑艺人");
+        assert!(fallback.date.is_empty());
+        assert!(fallback.track_number.is_empty());
     }
 }

@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use crate::domain::music::MusicResult;
 use async_trait::async_trait;
 use futures_util::StreamExt;
+use reqwest::Url;
 use serde::de::DeserializeOwned;
 
 use crate::domain::error::ProviderError;
@@ -13,12 +14,26 @@ use crate::domain::error::ProviderError;
 const USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36";
 const MAX_PROVIDER_JSON_BYTES: usize = 4 * 1024 * 1024;
-pub const DOWNLOAD_QUALITY_ID: &str = "2000kflac";
-pub const PREVIEW_QUALITY_ID: &str = "320kmp3";
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ResolvePurpose {
+    Preview,
+    Download,
+}
 
 pub struct ResolvedResource {
     pub url: String,
     pub headers: HashMap<String, String>,
+}
+
+fn parse_api_url(value: &str, name: &str) -> Result<Url, ProviderError> {
+    let url = Url::parse(value)
+        .map_err(|error| ProviderError::InvalidArgument(format!("解析{name}地址失败: {error}")))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(ProviderError::InvalidArgument(format!(
+            "{name}只允许HTTP或HTTPS地址"
+        )));
+    }
+    Ok(url)
 }
 
 pub(crate) async fn decode_json_response<T: DeserializeOwned>(
@@ -29,11 +44,13 @@ pub(crate) async fn decode_json_response<T: DeserializeOwned>(
     Ok(serde_json::from_slice(&body)?)
 }
 
+// 分块读取/写入响应, 并检查大小
 pub(crate) async fn read_limited_response(
     response: reqwest::Response,
     source: &str,
     max_bytes: usize,
 ) -> Result<Vec<u8>, ProviderError> {
+    // 校验大小
     let content_length = response.content_length();
     if content_length.is_some_and(|length| length > max_bytes as u64) {
         return Err(ProviderError::InvalidResponse(format!(
@@ -42,6 +59,7 @@ pub(crate) async fn read_limited_response(
     }
 
     let mut body = Vec::with_capacity(content_length.unwrap_or(0) as usize);
+
     let mut stream = response.bytes_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk?;
@@ -51,6 +69,7 @@ pub(crate) async fn read_limited_response(
     Ok(body)
 }
 
+// 写入响应数据, 确保每次写入不超过上限
 fn extend_limited(
     body: &mut Vec<u8>,
     chunk: &[u8],
@@ -68,18 +87,22 @@ fn extend_limited(
 
 #[async_trait]
 pub trait Provider: Send + Sync {
+    // 返回音乐源标识
     fn id(&self) -> &'static str;
+    // 接受关键词, 搜索音乐
     async fn search(
         &self,
         query: &str,
         page: i64,
         limit: i64,
     ) -> Result<MusicResult, ProviderError>;
+    // 根据搜索到的结果, 解析音频资源地址
     async fn resolve(
         &self,
         track_id: &str,
-        quality: &str,
+        purpose: ResolvePurpose,
     ) -> Result<ResolvedResource, ProviderError>;
+    // 根据搜索到歌曲ID获取歌词
     async fn lyrics(&self, track_id: &str) -> Result<String, ProviderError>;
 }
 

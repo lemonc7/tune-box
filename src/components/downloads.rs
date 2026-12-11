@@ -1,6 +1,10 @@
 use crate::components::ui::{
     badge::{BadgeVariant, badge},
     button::{ButtonSize, ButtonVariant, button, button_variants},
+    dropdown_menu::{
+        dropdown_menu, dropdown_menu_content, dropdown_menu_item, dropdown_menu_trigger,
+    },
+    floating::FloatingAlign,
     icons::{AppIcon, app_icon},
 };
 use topcoat::{
@@ -66,7 +70,7 @@ pub(crate) async fn download_results(cx: &Cx) -> Result<impl View> {
                                 variant: BadgeVariant::Secondary,
                                 attrs: attributes! {
                                     data-status=""
-                                    class="shrink-0 rounded-full data-[tone=info]:bg-info/10 data-[tone=info]:text-info data-[tone=primary]:bg-primary data-[tone=primary]:text-primary-foreground data-[tone=processing]:bg-processing/10 data-[tone=processing]:text-processing data-[tone=warning]:bg-warning/10 data-[tone=warning]:text-warning data-[tone=success]:bg-success/10 data-[tone=success]:text-success data-[tone=failed]:bg-destructive/10 data-[tone=failed]:text-destructive"
+                                    class="shrink-0 rounded-full data-[tone=info]:bg-info/10 data-[tone=info]:text-info data-[tone=primary]:bg-primary data-[tone=primary]:text-primary-foreground data-[tone=processing]:bg-processing/10 data-[tone=processing]:text-processing data-[tone=warning]:bg-warning/10 data-[tone=warning]:text-warning data-[tone=failed]:bg-destructive/10 data-[tone=failed]:text-destructive"
                                 }
                             )
                         </div>
@@ -79,18 +83,47 @@ pub(crate) async fn download_results(cx: &Cx) -> Result<impl View> {
                             class="mt-1 truncate text-xs text-muted-foreground"
                         ></p>
                     </div>
-                    <details data-actions-menu="" class="shrink-0">
-                        <summary
-                            aria-label="任务操作"
-                            class=(button_variants(
-                                ButtonVariant::Outline,
-                                ButtonSize::Icon,
-                            ))
-                        >
+                    dropdown_menu(
+                        attrs: attributes! { data-actions-menu="" hidden=(true) },
+                        dropdown_menu_trigger(
+                            target: "",
+                            attrs: attributes! {
+                                data-actions-trigger=""
+                                aria-label="任务操作"
+                                class=(button_variants(ButtonVariant::Outline, ButtonSize::Icon))
+                            },
                             app_icon(name: AppIcon::EllipsisVertical, size: 17)
-                        </summary>
-                        <div data-actions="" class="mt-1 flex flex-col items-end gap-1"></div>
-                    </details>
+                        )
+                        dropdown_menu_content(
+                            id: "",
+                            align: FloatingAlign::End,
+                            attrs: attributes! { data-actions="" class="[&>button]:min-h-9" },
+                            dropdown_menu_item(
+                                attrs: attributes! { data-download-action="pause" },
+                                "暂停"
+                            )
+                            dropdown_menu_item(
+                                attrs: attributes! { data-download-action="resume" },
+                                "继续"
+                            )
+                            dropdown_menu_item(
+                                attrs: attributes! {
+                                    data-download-action="cancel" class="text-destructive"
+                                },
+                                "取消任务"
+                            )
+                            dropdown_menu_item(
+                                attrs: attributes! { data-download-action="retry" },
+                                "重新下载"
+                            )
+                            dropdown_menu_item(
+                                attrs: attributes! {
+                                    data-download-action="delete" class="text-destructive"
+                                },
+                                "删除记录"
+                            )
+                        )
+                    )
                 </div>
                 <div data-progress-container="" class="mt-4" hidden=(true)>
                     <progress

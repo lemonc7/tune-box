@@ -21,10 +21,17 @@ impl DownloadEvents {
         self.sender.subscribe()
     }
 
-    pub(crate) fn progress(&self, id: i64, downloaded_bytes: i64, total_bytes: Option<i64>) {
+    pub(crate) fn progress(
+        &self,
+        id: i64,
+        version: i64,
+        downloaded_bytes: i64,
+        total_bytes: Option<i64>,
+    ) {
         // 无页面订阅时send会返回错误；状态已经持久化到数据库，可以安全忽略。
         let _ = self.sender.send(DownloadEvent::Progress {
             id,
+            version,
             downloaded_bytes,
             total_bytes,
         });

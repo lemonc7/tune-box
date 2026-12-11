@@ -30,40 +30,49 @@ impl Repository {
         self.download_events.clone()
     }
 
+    // 通知下载进度
     pub(crate) fn notify_download_progress(
         &self,
         id: i64,
+        version: i64,
         downloaded_bytes: i64,
         total_bytes: Option<i64>,
     ) {
         self.download_events
-            .progress(id, downloaded_bytes, total_bytes);
+            .progress(id, version, downloaded_bytes, total_bytes);
     }
 
+    // 通知下载状态发生变化
     pub(crate) fn notify_download_changed(&self, id: i64) {
         self.download_events.changed(id);
     }
 }
 
+// 连接/初始化数据库
 pub async fn connect(db_url: &str) -> Result<SqlitePool, DatabaseError> {
+    // 创建父目录
     if let Some(path) = db_url.strip_prefix("sqlite://")
         && let Some(parent) = Path::new(path).parent()
     {
         fs::create_dir_all(parent).await?;
     }
+
     let options = SqliteConnectOptions::from_str(db_url)?
         .create_if_missing(true)
         .foreign_keys(true)
         .journal_mode(SqliteJournalMode::Wal)
         .synchronous(SqliteSynchronous::Normal)
         .busy_timeout(Duration::from_secs(5));
+
     let pool = SqlitePoolOptions::new()
         .min_connections(1)
         .max_connections(8)
         .acquire_timeout(Duration::from_secs(10))
         .connect_with(options)
         .await?;
+
     MIGRATOR.run(&pool).await?;
+
     Ok(pool)
 }
 
@@ -131,6 +140,7 @@ mod tests {
             event,
             DownloadEvent::Progress {
                 id,
+                version: task.version,
                 downloaded_bytes: 512,
                 total_bytes: Some(1024),
             }
@@ -226,6 +236,12 @@ mod tests {
                 .unwrap()
         );
 
+        let pending_id = repository
+            .add_download("provider", "pending", &metadata())
+            .await
+            .unwrap()
+            .unwrap();
+
         let paused_id = repository
             .add_download("provider", "paused", &metadata())
             .await
@@ -233,17 +249,23 @@ mod tests {
             .unwrap();
         assert!(repository.pause_download(paused_id).await.unwrap());
 
-        let pending_id = repository
-            .add_download("provider", "pending", &metadata())
-            .await
-            .unwrap()
-            .unwrap();
         let cancelled_id = repository
             .add_download("provider", "cancelled", &metadata())
             .await
             .unwrap()
             .unwrap();
         assert!(repository.cancel_download(cancelled_id).await.unwrap());
+
+        let completed_id = repository
+            .add_download("provider", "completed", &metadata())
+            .await
+            .unwrap()
+            .unwrap();
+        sqlx::query("UPDATE downloads SET status = 'completed' WHERE id = ?")
+            .bind(completed_id)
+            .execute(&repository.pool)
+            .await
+            .unwrap();
 
         let active = repository
             .download_snapshot(DownloadCategory::Active, None, 20)
@@ -282,8 +304,20 @@ mod tests {
                 .iter()
                 .map(|download| download.id)
                 .collect::<Vec<_>>(),
-            vec![cancelled_id]
+            vec![completed_id, cancelled_id]
         );
+
+        let mut before = None;
+        for expected_id in [pending_id, paused_id, failed_id] {
+            let queue = repository
+                .download_snapshot(DownloadCategory::Queue, before, 1)
+                .await
+                .unwrap();
+            assert_eq!(queue.tasks.len(), 1);
+            assert_eq!(queue.tasks[0].id, expected_id);
+            before = queue.next_cursor;
+        }
+        assert!(before.is_none());
     }
 
     #[tokio::test]

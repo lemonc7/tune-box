@@ -146,40 +146,55 @@ impl Repository {
         limit: i64,
     ) -> Result<DownloadSnapshot, sqlx::Error> {
         let mut tx = self.pool.begin().await?;
-        let (order, sort_time) = if category == DownloadCategory::History {
-            (
-                "COALESCE(finished_at, created_at) DESC, id DESC",
-                "COALESCE(finished_at, created_at)",
-            )
-        } else {
-            ("id DESC", "''")
+        let sort_time = match category {
+            DownloadCategory::Queue => format!("CAST({CATEGORY_SQL} AS TEXT)"),
+            DownloadCategory::History => "COALESCE(finished_at, created_at)".to_owned(),
+            _ => "''".to_owned(),
         };
         let mut query = sqlx::QueryBuilder::new(format!(
-            "SELECT id, provider, metadata, status, downloaded_bytes, total_bytes,
+            "SELECT id, version, provider, metadata, status, downloaded_bytes, total_bytes,
                     CAST(strftime('%s', next_retry_at) AS INTEGER) AS next_retry_at,
                     retry_count, path IS NOT NULL AS reuse_audio, error_message, {sort_time} AS sort_time
-             FROM downloads WHERE {CATEGORY_SQL} = "
+             FROM downloads WHERE {CATEGORY_SQL}"
         ));
-        query.push_bind(category_key(category));
+        query.push(match category {
+            DownloadCategory::Active => " = 0",
+            DownloadCategory::Attention => " = 1",
+            DownloadCategory::History => " = 2",
+            DownloadCategory::Queue => " < 2",
+        });
         if let Some(before) = before {
-            if category == DownloadCategory::History {
-                query
+            match category {
+                DownloadCategory::Queue => query
+                    .push(" AND ")
+                    .push(CATEGORY_SQL)
+                    .push(" >= CAST(")
+                    .push_bind(before.sort_time.clone())
+                    .push(" AS INTEGER) AND (")
+                    .push(CATEGORY_SQL)
+                    .push(" > CAST(")
+                    .push_bind(before.sort_time)
+                    .push(" AS INTEGER) OR id < ")
+                    .push_bind(before.id)
+                    .push(")"),
+                DownloadCategory::History => query
                     .push(" AND (")
-                    .push(sort_time)
+                    .push(&sort_time)
                     .push(", id) < (")
                     .push_bind(before.sort_time)
                     .push(", ")
                     .push_bind(before.id)
-                    .push(")");
-            } else {
-                query.push(" AND id < ").push_bind(before.id);
-            }
+                    .push(")"),
+                _ => query.push(" AND id < ").push_bind(before.id),
+            };
         }
-        query
-            .push(" ORDER BY ")
-            .push(order)
-            .push(" LIMIT ")
-            .push_bind(limit + 1);
+        query.push(" ORDER BY ");
+        match category {
+            DownloadCategory::Queue => query.push(CATEGORY_SQL).push(" ASC, "),
+            DownloadCategory::History => query.push(&sort_time).push(" DESC, "),
+            _ => &mut query,
+        };
+        query.push("id DESC LIMIT ").push_bind(limit + 1);
         let mut rows: Vec<DownloadTaskRow> = query.build_query_as().fetch_all(&mut *tx).await?;
         let attention_count = count_attention_downloads(&mut tx).await?;
         tx.commit().await?;
@@ -354,7 +369,7 @@ impl Repository {
         .await?;
         let changed = result.rows_affected() == 1;
         if changed {
-            self.notify_download_progress(id, downloaded, total);
+            self.notify_download_progress(id, version, downloaded, total);
         }
         Ok(changed)
     }
@@ -363,6 +378,7 @@ impl Repository {
 #[derive(sqlx::FromRow)]
 struct DownloadTaskRow {
     id: i64,
+    version: i64,
     provider: String,
     metadata: Json<Metadata>,
     status: Status,
@@ -379,6 +395,7 @@ impl From<DownloadTaskRow> for DownloadTask {
     fn from(row: DownloadTaskRow) -> Self {
         Self {
             id: row.id,
+            version: row.version,
             provider: row.provider,
             metadata: row.metadata.0,
             status: row.status,
@@ -406,14 +423,6 @@ const CATEGORY_SQL: &str = "CASE status
     WHEN 'failed' THEN 1
     WHEN 'paused' THEN 1
     ELSE 2 END";
-
-fn category_key(category: DownloadCategory) -> i64 {
-    match category {
-        DownloadCategory::Active => 0,
-        DownloadCategory::Attention => 1,
-        DownloadCategory::History => 2,
-    }
-}
 
 async fn count_attention_downloads(
     connection: &mut sqlx::SqliteConnection,

@@ -1,4 +1,4 @@
-use crate::app::home;
+use crate::app::{api::ApiError, home};
 use crate::components::ui::{
     alert::{AlertVariant, alert, alert_description, alert_title},
     icons::{AppIcon, app_icon},
@@ -12,7 +12,7 @@ use topcoat::{
     view::{Attributes, View, attributes, component, view},
 };
 pub(crate) fn page_error(error: crate::domain::error::ServiceError) -> String {
-    crate::web::ApiError::from(error).message().to_owned()
+    ApiError::from(error).message().to_owned()
 }
 pub(crate) fn artists(values: &[String]) -> String {
     if values.is_empty() {

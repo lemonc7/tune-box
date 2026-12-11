@@ -1,15 +1,13 @@
-use crate::{
-    components::{
-        library::library_list,
-        shared::{action_button, action_status, loading_state},
-        ui::{
-            button::{ButtonSize, ButtonVariant},
-            icons::AppIcon,
-            input::input,
-            label::label as form_label,
-        },
+use super::{api::ApiError, state};
+use crate::components::{
+    library::library_list,
+    shared::{action_button, action_status, loading_state},
+    ui::{
+        button::{ButtonSize, ButtonVariant},
+        icons::AppIcon,
+        input::input,
+        label::label as form_label,
     },
-    web::{ApiError, state},
 };
 use serde::Serialize;
 use topcoat::{

@@ -16,18 +16,6 @@ pub(crate) fn visible_items(pages: usize) -> usize {
 }
 
 #[component]
-pub(crate) async fn more_trigger(cx: &Cx, visible_pages: Signal<usize>) -> Result<impl View> {
-    let page = visible_pages.get_untracked();
-    Ok(view! {
-        pagination_trigger(
-            request: page.to_string(),
-            counter: visible_pages,
-            failed: false
-        )
-    })
-}
-
-#[component]
 pub(crate) async fn pagination_trigger(
     cx: &Cx,
     request: String,

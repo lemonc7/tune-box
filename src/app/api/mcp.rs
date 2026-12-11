@@ -111,8 +111,8 @@ impl MusicMcp {
         Parameters(args): Parameters<CreateDownloadArgs>,
     ) -> Result<String, String> {
         let id = self
-            .service
-            .create_download(CreateDownloadRequest {
+            .manager
+            .enqueue_download(CreateDownloadRequest {
                 provider: args.provider,
                 track_id: args.track_id,
                 name: args.name,
@@ -127,7 +127,6 @@ impl MusicMcp {
             .await
             .map_err(|error| error.to_string())?;
         if let Some(id) = id {
-            self.manager.wake();
             tracing::info!(task_id = id, "MCP 已将下载任务加入队列");
             Ok(format!("下载任务 {id} 已加入队列"))
         } else {

@@ -5,17 +5,33 @@ pub(crate) mod library;
 mod search;
 mod workspace;
 
-use crate::web::AppState;
-use std::sync::Arc;
+use crate::domain::{
+    Service,
+    download::{events::DownloadEvents, manager::ManagerHandle},
+};
+use std::{sync::Arc, time::Duration};
+use tokio_util::sync::CancellationToken;
 use topcoat::{
     Result,
     asset::{AssetBundle, RouterBuilderAssetExt},
-    context::Cx,
+    context::{Cx, context},
     metadata::Metadata,
     router::{RouterBuilder, RouterBuilderDiscoverExt, Slot, layout, module_router, page},
     runtime::RuntimeLayer,
     view::View,
 };
+
+pub(crate) struct AppState {
+    pub(crate) service: Arc<Service>,
+    pub(crate) manager: ManagerHandle,
+    pub(crate) download_events: DownloadEvents,
+    pub(crate) request_timeout: Duration,
+    pub(crate) shutdown: CancellationToken,
+}
+
+pub(crate) fn state(cx: &Cx) -> &AppState {
+    context(cx)
+}
 
 pub(crate) fn router_builder(state: AppState) -> RouterBuilder {
     let mcp = api::mcp::router(
@@ -51,8 +67,7 @@ topcoat::router::not_found!();
 mod tests {
     use super::*;
     use axum::http::{Method, Request, header};
-    use std::time::Duration;
-    use tokio_util::sync::CancellationToken;
+    use futures_util::StreamExt;
     use topcoat::router::{Body, Route, StatusCode, to_bytes};
 
     use super::{
@@ -63,6 +78,63 @@ mod tests {
         components::{library::library_list, search::search_results},
         domain::{download::manager::Manager, music::MusicResult},
     };
+
+    #[tokio::test]
+    async fn download_events_keep_legacy_progress_and_offer_detail() {
+        let (service, _, repository) = crate::domain::music::service::tests::fixture().await;
+        let service = Arc::new(service);
+        let download_events = repository.download_events();
+        let (_manager, manager) = Manager::new(repository, Arc::clone(&service), 1);
+        let router = routes()
+            .with(AppState {
+                service,
+                manager,
+                download_events: download_events.clone(),
+                request_timeout: Duration::from_secs(1),
+                shutdown: CancellationToken::new(),
+            })
+            .build();
+
+        for (query, data) in [
+            ("", serde_json::json!(7)),
+            (
+                "?detail=true",
+                serde_json::json!({
+                    "id": 7, "version": 3, "downloaded_bytes": 512, "total_bytes": 1024,
+                }),
+            ),
+        ] {
+            let request = Request::builder()
+                .uri(format!("/api/downloads/events{query}"))
+                .body(Body::empty())
+                .unwrap();
+            let response = router.handle(request).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let mut stream = response.into_body().into_data_stream();
+            tokio::time::timeout(Duration::from_secs(1), async {
+                let ready = stream.next().await.unwrap().unwrap();
+                assert!(
+                    std::str::from_utf8(&ready)
+                        .unwrap()
+                        .contains("event: ready")
+                );
+                download_events.progress(7, 3, 512, Some(1024));
+                let progress = stream.next().await.unwrap().unwrap();
+                let frame = std::str::from_utf8(&progress).unwrap();
+                assert!(frame.contains("event: progress"));
+                let json = frame
+                    .lines()
+                    .find_map(|line| line.strip_prefix("data: "))
+                    .unwrap();
+                assert_eq!(
+                    serde_json::from_str::<serde_json::Value>(json).unwrap(),
+                    data
+                );
+            })
+            .await
+            .unwrap();
+        }
+    }
 
     #[tokio::test]
     async fn discovers_page_api_and_runtime_routes() {
@@ -168,20 +240,23 @@ mod tests {
             "application/json"
         );
 
-        let request = Request::builder()
-            .uri("/api/downloads?category=history")
-            .body(Body::empty())
-            .unwrap();
-        let response = router.handle(request).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = to_bytes(response.into_body(), 1024).await.unwrap();
-        let snapshot: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(
-            snapshot,
-            serde_json::json!({
-                "tasks": [], "next_cursor": null, "attention_count": 0
-            })
-        );
+        for uri in [
+            "/api/downloads?category=history",
+            "/api/downloads?category=queue",
+            "/api/downloads?category=queue&before_id=2&before_time=1",
+        ] {
+            let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
+            let response = router.handle(request).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = to_bytes(response.into_body(), 1024).await.unwrap();
+            let snapshot: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(
+                snapshot,
+                serde_json::json!({
+                    "tasks": [], "next_cursor": null, "attention_count": 0
+                })
+            );
+        }
 
         let request = Request::builder()
             .method(Method::POST)

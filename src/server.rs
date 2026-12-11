@@ -1,13 +1,19 @@
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
 
 use crate::{
-    backend::Backend,
+    app::AppState,
     config::{Config, load_config},
-    domain::download::manager::Manager,
-    domain::error::ServiceError,
-    web::AppState,
+    db::{self, Repository},
+    domain::{
+        Service,
+        download::{manager::Manager, tagging::Embedder, transfer::Downloader},
+        error::{DatabaseError, ProviderError, ServiceError},
+        music::provider::{Provider, kuwo::KuwoProvider, netease::NeteaseProvider},
+        net::public_redirect_policy,
+    },
 };
 use axum::http::{HeaderMap, Request, StatusCode, header};
+use sqlx::SqlitePool;
 use subtle::ConstantTimeEq;
 use tokio::{net::TcpListener, signal};
 use tokio_util::sync::CancellationToken;
@@ -27,21 +33,7 @@ struct McpAuthToken(Arc<str>);
 
 pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let config = load_config("./config/config.toml")?;
-    let Backend {
-        pool,
-        service,
-        manager,
-        manager_handle,
-        download_events,
-    } = Backend::new(&config).await?;
-
-    let state = AppState {
-        service,
-        manager: manager_handle,
-        download_events,
-        request_timeout: Duration::from_secs(config.server.request_timeout),
-        shutdown: CancellationToken::new(),
-    };
+    let (pool, manager, state) = initialize(&config).await?;
     let result = serve(&config, manager, state).await;
 
     tracing::info!("正在关闭数据库连接池");
@@ -51,6 +43,73 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     result?;
     tracing::info!("服务器已关闭");
     Ok(())
+}
+
+#[derive(Debug, thiserror::Error)]
+enum InitializeError {
+    #[error(transparent)]
+    Database(#[from] DatabaseError),
+    #[error("创建 HTTP 客户端失败: {0}")]
+    HttpClient(#[from] reqwest::Error),
+    #[error(transparent)]
+    Provider(#[from] ProviderError),
+}
+
+async fn initialize(config: &Config) -> Result<(SqlitePool, Manager, AppState), InitializeError> {
+    let http_timeout = Duration::from_secs(config.server.http_timeout);
+    let api_client = reqwest::Client::builder().timeout(http_timeout).build()?;
+
+    // 下载和试听逐跳校验重定向，并使用读取超时，允许正常传输大文件。
+    let download_client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(Duration::from_secs(config.server.download_read_timeout))
+        .redirect(public_redirect_policy())
+        .build()?;
+
+    let kuwo = KuwoProvider::new(
+        api_client.clone(),
+        &config.providers.kuwo.search_url,
+        &config.providers.kuwo.resolve_url,
+        &config.providers.kuwo.lyric_url,
+    )?;
+    let netease = NeteaseProvider::new(
+        api_client,
+        &config.providers.netease.base_url,
+        &config.providers.netease.extended_resolve_url,
+    )?;
+    let mut providers = HashMap::<String, Box<dyn Provider>>::new();
+    providers.insert(kuwo.id().to_owned(), Box::new(kuwo));
+    providers.insert(netease.id().to_owned(), Box::new(netease));
+
+    // 先初始化可能失败的网络组件，再打开需要显式关闭的连接池。
+    let embedder = Embedder::new(http_timeout)?;
+    let pool = db::connect("sqlite://data/tune.db").await?;
+    let repository = Repository::new(pool.clone());
+    let download_events = repository.download_events();
+    let service = Arc::new(Service::new(
+        repository.clone(),
+        providers,
+        Downloader::new(
+            download_client.clone(),
+            "downloads",
+            config.server.max_bytes,
+        ),
+        download_client,
+        embedder,
+    ));
+    let (manager, manager_handle) = Manager::new(
+        repository,
+        Arc::clone(&service),
+        config.server.max_download_concurrent,
+    );
+    let state = AppState {
+        service,
+        manager: manager_handle,
+        download_events,
+        request_timeout: Duration::from_secs(config.server.request_timeout),
+        shutdown: CancellationToken::new(),
+    };
+    Ok((pool, manager, state))
 }
 
 async fn serve(

@@ -11,10 +11,8 @@ use topcoat::{
     },
 };
 
-use crate::{
-    domain::{error::ServiceError, validation::non_blank},
-    web::{ApiError, state},
-};
+use super::{ApiError, state};
+use crate::domain::{error::ServiceError, validation::non_blank};
 
 #[topcoat::router::query_params(error = bad_request)]
 #[derive(Debug, Clone, Serialize, Validate, PartialEq, Eq)]

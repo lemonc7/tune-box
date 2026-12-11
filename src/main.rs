@@ -1,13 +1,11 @@
 #![recursion_limit = "256"]
 
 mod app;
-mod backend;
 mod components;
 mod config;
 mod db;
 mod domain;
 mod server;
-mod web;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {

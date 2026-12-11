@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     db::Repository,
     domain::Service,
+    domain::download::CreateDownloadRequest,
     domain::error::{ManagerError, ServiceError},
 };
 
@@ -42,6 +43,7 @@ pub struct Manager {
 
 #[derive(Clone)]
 pub struct ManagerHandle {
+    service: Arc<Service>,
     // 发送命令的通道
     command_tx: mpsc::Sender<ManagerCommand>,
     shutdown: CancellationToken,
@@ -57,13 +59,14 @@ impl Manager {
         let shutdown = CancellationToken::new();
         let manager = Self {
             repository,
-            service,
+            service: Arc::clone(&service),
             command_rx,
             shutdown: shutdown.clone(),
             max_concurrent: max_concurrent.max(1),
             poll_interval: Duration::from_secs(5),
         };
         let handle = ManagerHandle {
+            service,
             command_tx,
             shutdown,
         };
@@ -308,13 +311,18 @@ fn cancel_running(running_tokens: &HashMap<i64, CancellationToken>) {
 }
 
 impl ManagerHandle {
-    // 新任务已经写入数据库时调用，用命令通道立即唤醒 Manager。
-    pub fn wake(&self) {
-        if let Err(mpsc::error::TrySendError::Closed(_)) =
-            self.command_tx.try_send(ManagerCommand::Wake)
+    pub async fn enqueue_download(
+        &self,
+        request: CreateDownloadRequest,
+    ) -> Result<Option<i64>, ServiceError> {
+        let id = self.service.create_download(request).await?;
+        if id.is_some()
+            && let Err(mpsc::error::TrySendError::Closed(_)) =
+                self.command_tx.try_send(ManagerCommand::Wake)
         {
             tracing::warn!("任务已入队，下载管理器已停止");
         }
+        Ok(id)
     }
 
     pub async fn pause(&self, id: i64) -> Result<bool, ManagerError> {
@@ -370,8 +378,11 @@ mod tests {
 
     use super::{Manager, ManagerCommand, ManagerHandle};
     use crate::{
-        db, domain::Service, domain::download::tagging::Embedder,
-        domain::download::transfer::Downloader, domain::error::ServiceError,
+        db,
+        domain::Service,
+        domain::download::transfer::Downloader,
+        domain::download::{CreateDownloadRequest, tagging::Embedder},
+        domain::error::ServiceError,
     };
 
     async fn fixture(
@@ -402,6 +413,48 @@ mod tests {
             track_number: String::new(),
             disc_number: String::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn enqueue_wakes_the_manager_only_when_a_task_enters_the_queue() {
+        let (service, _, repository) = crate::domain::music::service::tests::fixture().await;
+        let (mut manager, handle) = Manager::new(repository.clone(), Arc::new(service), 1);
+        let request = CreateDownloadRequest {
+            provider: "test".to_owned(),
+            track_id: "1".to_owned(),
+            name: "song".to_owned(),
+            artists: vec!["artist".to_owned()],
+            album: String::new(),
+            album_artist: String::new(),
+            date: String::new(),
+            cover_url: String::new(),
+            track_number: String::new(),
+            disc_number: String::new(),
+        };
+
+        let id = handle
+            .enqueue_download(request.clone())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            manager.command_rx.try_recv(),
+            Ok(ManagerCommand::Wake)
+        ));
+        assert!(repository.get_download(id).await.unwrap().is_some());
+
+        assert_eq!(
+            handle.enqueue_download(request.clone()).await.unwrap(),
+            None
+        );
+        assert!(manager.command_rx.is_empty());
+
+        assert!(repository.cancel_download(id).await.unwrap());
+        assert_eq!(handle.enqueue_download(request).await.unwrap(), Some(id));
+        assert!(matches!(
+            manager.command_rx.try_recv(),
+            Ok(ManagerCommand::Wake)
+        ));
     }
 
     #[tokio::test]

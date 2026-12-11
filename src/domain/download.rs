@@ -34,6 +34,7 @@ pub enum DownloadCategory {
     Active,
     Attention,
     History,
+    Queue,
 }
 
 #[derive(Debug, Serialize)]
@@ -45,6 +46,7 @@ pub(crate) struct DownloadSnapshot {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct DownloadCursor {
+    // For the queue, this carries the status group instead of a timestamp.
     pub sort_time: String,
     pub id: i64,
 }
@@ -52,6 +54,7 @@ pub(crate) struct DownloadCursor {
 #[derive(Debug, Serialize)]
 pub(crate) struct DownloadTask {
     pub id: i64,
+    pub version: i64,
     pub provider: String,
     pub metadata: Metadata,
     pub status: Status,
@@ -128,6 +131,7 @@ impl DownloadAction {
 pub enum DownloadEvent {
     Progress {
         id: i64,
+        version: i64,
         downloaded_bytes: i64,
         total_bytes: Option<i64>,
     },

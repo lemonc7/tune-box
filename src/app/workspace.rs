@@ -9,7 +9,6 @@ use topcoat::{
 
 pub(super) async fn render(cx: &Cx) -> Result<impl View> {
     let path = request::uri(cx).path();
-    let initial_downloads = path == "/downloads";
     let initial_library = path == "/library";
     let section = signal(cx, || path.to_owned());
 
@@ -31,7 +30,7 @@ pub(super) async fn render(cx: &Cx) -> Result<impl View> {
             class="flex min-h-0 flex-1 flex-col"
             :hidden=$(section.get() != "/downloads")
         >
-            downloads::panel(initial_downloads: initial_downloads)
+            downloads::panel()
         </div>
         <div
             id="workspace-library"

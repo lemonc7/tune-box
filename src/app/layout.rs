@@ -1,10 +1,9 @@
-use crate::app::{downloads, home, library};
+use super::{downloads, home, library, state};
 use crate::components::{
     player::player_bar,
     shared::error_page,
     ui::icons::{AppIcon, app_icon},
 };
-use crate::web::state;
 use topcoat::{
     Result,
     asset::asset,

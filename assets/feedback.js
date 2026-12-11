@@ -44,11 +44,11 @@ customElements.define("tune-operation", class extends HTMLElement {
     this.querySelector("dialog[open]")?.close();
     this.querySelector("[popover]:popover-open")?.hidePopover();
     try { await action(); }
-    catch { failed(); }
+    catch { if (this.isConnected) failed(); }
     finally {
       const remaining = this.feedbackRemaining();
       if (remaining > 0) await new Promise(resolve => setTimeout(resolve, remaining));
-      settled();
+      if (this.isConnected) settled();
     }
   }
   attributeChangedCallback(_name, before, after) {

@@ -16,7 +16,7 @@ use crate::{
     db::Repository,
     domain::Service,
     domain::error::{DownloadError, ProviderError, ServiceError, TagError},
-    domain::music::provider::{DOWNLOAD_QUALITY_ID, ResolvedResource},
+    domain::music::provider::{ResolvePurpose, ResolvedResource},
 };
 
 use super::{
@@ -35,7 +35,7 @@ impl Service {
         Ok(self.repository.get_download(id).await?.map(Into::into))
     }
 
-    pub async fn create_download(
+    pub(super) async fn create_download(
         &self,
         request: CreateDownloadRequest,
     ) -> Result<Option<i64>, ServiceError> {
@@ -138,7 +138,7 @@ impl Service {
 
         let resolved = tokio::select! {
             _ = cancellation.cancelled() => Err(ServiceError::Interrupted),
-            result = provider.resolve(&task.track_id, DOWNLOAD_QUALITY_ID) => result.map_err(Into::into),
+            result = provider.resolve(&task.track_id, ResolvePurpose::Download) => result.map_err(Into::into),
         };
         let resource = match resolved {
             Ok(resource) => resource,
@@ -381,7 +381,6 @@ async fn persist_progress(
 ) -> Result<(), ServiceError> {
     let mut ticker = time::interval(Duration::from_secs(1));
     let mut latest = None;
-    let mut dirty = false;
 
     loop {
         tokio::select! {
@@ -389,10 +388,9 @@ async fn persist_progress(
                 match changed {
                     Ok(()) => {
                         latest = *receiver.borrow_and_update();
-                        dirty = latest.is_some();
                     }
                     Err(_) => {
-                        if dirty && let Some(progress) = latest.take() {
+                        if let Some(progress) = latest {
                             write_progress(&repository, id, version, progress).await?;
                         }
                         return Ok(());
@@ -400,9 +398,8 @@ async fn persist_progress(
                 }
             }
             _ = ticker.tick() => {
-                if dirty && let Some(progress) = latest.take() {
+                if let Some(progress) = latest.take() {
                     write_progress(&repository, id, version, progress).await?;
-                    dirty = false;
                 }
             }
         }
@@ -460,4 +457,49 @@ fn retry_delay(retry_count: i64) -> Duration {
 
 fn next_retry_at(delay: Duration) -> OffsetDateTime {
     OffsetDateTime::now_utc() + TimeDuration::seconds(delay.as_secs() as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::connect_memory;
+
+    #[tokio::test]
+    async fn progress_flushes_the_last_value_when_the_sender_closes() {
+        let repository = Repository::new(connect_memory().await.unwrap());
+        let metadata = Metadata {
+            name: "song".to_owned(),
+            artists: Vec::new(),
+            album: String::new(),
+            album_artist: String::new(),
+            date: String::new(),
+            cover_url: String::new(),
+            track_number: String::new(),
+            disc_number: String::new(),
+        };
+        let id = repository
+            .add_download("test", "track", &metadata)
+            .await
+            .unwrap()
+            .unwrap();
+        let task = repository.claim_next(&[]).await.unwrap().unwrap();
+        assert!(repository.mark_downloading(id, task.version).await.unwrap());
+
+        let (sender, receiver) = watch::channel(None);
+        sender.send_replace(Some(DownloadProgress {
+            downloaded: 20,
+            total: None,
+        }));
+        sender.send_replace(Some(DownloadProgress {
+            downloaded: 100,
+            total: Some(100),
+        }));
+        drop(sender);
+        persist_progress(repository.clone(), id, task.version, receiver)
+            .await
+            .unwrap();
+
+        let task = repository.get_download(id).await.unwrap().unwrap();
+        assert_eq!((task.downloaded_bytes, task.total_bytes), (100, Some(100)));
+    }
 }

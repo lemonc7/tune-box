@@ -18,14 +18,13 @@ use topcoat::{
     },
 };
 
-use crate::{
-    components::pagination::PAGE_SIZE,
-    domain::{
-        download::{DownloadAction, DownloadCategory, DownloadCursor, DownloadEvent},
-        error::ServiceError,
-    },
-    web::{ApiError, state},
+use super::{ApiError, state};
+use crate::domain::{
+    download::{DownloadAction, DownloadCategory, DownloadCursor, DownloadEvent},
+    error::ServiceError,
 };
+
+const DEFAULT_LIST_LIMIT: i64 = 20;
 
 #[derive(Deserialize)]
 struct ListQuery {
@@ -44,8 +43,14 @@ pub(super) async fn list(cx: &Cx) -> Result<Response> {
                 .into_response(cx);
         }
     };
+    let category = query.category.unwrap_or(DownloadCategory::Active);
     let before = match (query.before_id, query.before_time) {
-        (Some(id), Some(sort_time)) if id > 0 && sort_time.len() <= 32 => {
+        (Some(id), Some(sort_time))
+            if id > 0
+                && sort_time.len() <= 32
+                && (category != DownloadCategory::Queue
+                    || matches!(sort_time.as_str(), "0" | "1")) =>
+        {
             Some(DownloadCursor { id, sort_time })
         }
         (None, None) => None,
@@ -56,10 +61,9 @@ pub(super) async fn list(cx: &Cx) -> Result<Response> {
             .into_response(cx);
         }
     };
-    let category = query.category.unwrap_or(DownloadCategory::Active);
     let snapshot = state(cx)
         .service
-        .download_snapshot(category, before, query.limit.unwrap_or(PAGE_SIZE))
+        .download_snapshot(category, before, query.limit.unwrap_or(DEFAULT_LIST_LIMIT))
         .await;
     match snapshot {
         Ok(snapshot) => ([(header::CACHE_CONTROL, "no-store")], Json(snapshot)).into_response(cx),
@@ -67,16 +71,42 @@ pub(super) async fn list(cx: &Cx) -> Result<Response> {
     }
 }
 
+#[derive(Deserialize)]
+struct EventsQuery {
+    #[serde(default)]
+    detail: bool,
+}
+
 #[route(GET "./events")]
 pub(super) async fn events(cx: &Cx) -> Result<Response> {
+    let EventsQuery { detail } = match parse_query_params(cx) {
+        Ok(query) => query,
+        Err(error) => {
+            return ApiError::from(ServiceError::InvalidRequest(error.to_string()))
+                .into_response(cx);
+        }
+    };
     let state = state(cx);
     let subscription = (state.download_events.subscribe(), state.shutdown.clone());
-    let updates = stream::unfold(subscription, |(mut events, shutdown)| async move {
+    let updates = stream::unfold(subscription, move |(mut events, shutdown)| async move {
         let next = tokio::select! {
             _ = shutdown.cancelled() => return None,
             event = events.recv() => event,
         };
         let frame = match next {
+            Ok(DownloadEvent::Progress {
+                id,
+                version,
+                downloaded_bytes,
+                total_bytes,
+            }) if detail => Event::new()
+                .event("progress")
+                .json_data(&serde_json::json!({
+                    "id": id,
+                    "version": version,
+                    "downloaded_bytes": downloaded_bytes,
+                    "total_bytes": total_bytes,
+                })),
             Ok(DownloadEvent::Progress { id, .. }) => Event::new().event("progress").json_data(&id),
             Ok(DownloadEvent::Changed { .. }) => Ok(Event::new().event("tasks_changed").data("{}")),
             Err(RecvError::Lagged(_)) => Ok(Event::new().event("resync").data("{}")),

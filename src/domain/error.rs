@@ -135,13 +135,3 @@ pub enum ManagerError {
     #[error("清理下载临时文件失败，请重试")]
     DeleteDownload(#[source] ServiceError),
 }
-
-#[derive(Debug, thiserror::Error)]
-pub enum BackendError {
-    #[error(transparent)]
-    Database(#[from] DatabaseError),
-    #[error("创建 HTTP 客户端失败: {0}")]
-    HttpClient(#[from] reqwest::Error),
-    #[error(transparent)]
-    Provider(#[from] ProviderError),
-}

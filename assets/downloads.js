@@ -1,8 +1,3 @@
-const downloadTabs = new Map([
-  ["active", "暂无进行中的任务"],
-  ["attention", "暂无待处理任务"],
-  ["history", "暂无历史记录"],
-]);
 const downloadStatuses = {
   pending: ["等待中", "muted"],
   resolving: ["解析资源", "info"],
@@ -10,14 +5,11 @@ const downloadStatuses = {
   downloaded: ["等待标签", "processing"],
   tagging: ["写入标签", "processing"],
   paused: ["已暂停", "warning"],
-  completed: ["已完成", "success"],
   failed: ["失败", "failed"],
-  cancelled: ["已取消", "muted"],
 };
-const downloadActions = { pause: "暂停", resume: "继续", cancel: "取消任务", retry: "重新下载", delete: "删除记录" };
 const downloadConfirmations = {
-  cancel: ["确认取消任务？", "当前任务会停止，之后可以重新下载。"],
-  delete: ["确认删除记录？", "这条下载记录将从列表中移除。已入库的音乐文件将保留。"],
+  cancel: ["确认取消任务？", "当前任务会停止并从列表移除，之后可以在搜索页重新下载。"],
+  delete: ["确认删除记录？", "这条失败记录将从列表中移除。"],
 };
 const retryTime = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const pageSize = 20;
@@ -37,6 +29,13 @@ function setDownloadText(element, text) {
 function setDownloadMessage(element, text) {
   setDownloadText(element, text);
   element.hidden = !text;
+}
+
+function mergeDownloadProgress(task, progress) {
+  if (!progress || task.status !== "downloading" || task.version !== progress.version) return false;
+  task.downloaded_bytes = progress.downloaded_bytes;
+  task.total_bytes = progress.total_bytes ?? task.total_bytes;
+  return true;
 }
 
 function coverSource(source) {
@@ -60,7 +59,8 @@ customElements.define("tune-downloads", class extends HTMLElement {
   connectedCallback() {
     this.lifecycle = new AbortController();
     const { signal } = this.lifecycle;
-    this.category = null;
+    this.active = false;
+    this.refreshTimer = null;
     this.rows = new Map();
     this.pending = new Set();
     this.scroller = this.querySelector("#downloads-results-scroll");
@@ -70,7 +70,6 @@ customElements.define("tune-downloads", class extends HTMLElement {
     this.feedback = this.querySelector("[data-download-feedback]");
     this.refreshError = this.querySelector("[data-download-refresh-error]");
     this.connectionStatus = this.querySelector("[data-download-connection]");
-    this.count = this.querySelector("[data-download-count]");
     this.refreshButton = this.querySelector("#downloads-refresh");
     this.moreButton = this.querySelector("[data-download-more]");
     this.pagination = this.querySelector("[data-download-pagination]");
@@ -109,12 +108,8 @@ customElements.define("tune-downloads", class extends HTMLElement {
       this.stop();
       return;
     }
-    const requested = new URLSearchParams(location.search).get("category");
-    const category = downloadTabs.has(requested) ? requested : "active";
-    if (this.category === category) return;
-    this.abortSnapshot();
-    if (this.dialog.open) this.dialog.close("dismiss");
-    this.category = category;
+    if (this.active) return;
+    this.active = true;
     this.cursor = null;
     this.moreFailed = false;
     this.rows.clear();
@@ -122,23 +117,18 @@ customElements.define("tune-downloads", class extends HTMLElement {
     this.scroller.scrollTop = 0;
     this.pagination.hidden = true;
     this.end.hidden = true;
-    this.observer.disconnect();
-    for (const link of this.querySelectorAll("[data-download-tab]")) {
-      if (link.dataset.downloadTab === category) link.setAttribute("aria-current", "page");
-      else link.removeAttribute("aria-current");
-    }
     setDownloadMessage(this.listStatus, "正在加载下载任务…");
     setDownloadMessage(this.feedback, "");
     setDownloadMessage(this.refreshError, "");
     this.load();
-    if (!this.feed) this.connectFeed();
+    this.connectFeed();
   }
 
   abortSnapshot() {
     clearTimeout(this.refreshTimer);
     this.refreshTimer = null;
     this.refreshQueued = false;
-    this.pendingSnapshot?.abort();
+    this.pendingSnapshot?.controller.abort();
     this.pendingSnapshot = null;
     this.refreshButton.disabled = false;
     this.refreshButton.removeAttribute("aria-busy");
@@ -146,18 +136,19 @@ customElements.define("tune-downloads", class extends HTMLElement {
   }
 
   stop() {
-    this.category = null;
+    this.active = false;
     this.feed?.close();
     this.feed = null;
     clearTimeout(this.reconnectTimer);
     this.abortSnapshot();
     this.observer.disconnect();
+    this.list.querySelector("[data-actions]:popover-open")?.hidePopover();
     if (this.dialog.open) this.dialog.close("dismiss");
     setDownloadMessage(this.connectionStatus, "");
   }
 
   connectFeed() {
-    const feed = new EventSource("/api/downloads/events");
+    const feed = new EventSource("/api/downloads/events?detail=true");
     this.feed = feed;
     feed.addEventListener("ready", () => {
       if (this.feed !== feed) return;
@@ -170,13 +161,21 @@ customElements.define("tune-downloads", class extends HTMLElement {
       });
     }
     feed.addEventListener("progress", event => {
-      if (this.feed === feed && this.category === "active" &&
-          (this.rows.has(Number(event.data)) || (this.pendingSnapshot && !this.rows.size))) {
-        this.scheduleRefresh();
+      if (this.feed !== feed) return;
+      const progress = JSON.parse(event.data);
+      const { id, version } = progress;
+      const inFlight = this.pendingSnapshot?.progress;
+      if (inFlight) {
+        const previous = inFlight.get(id);
+        if (previous?.version === version) progress.total_bytes ??= previous.total_bytes;
+        inFlight.set(id, progress);
       }
+      const row = this.rows.get(id);
+      if (row && mergeDownloadProgress(row.task, progress)) this.updateProgress(row);
     });
     feed.addEventListener("error", () => {
       if (this.feed !== feed) return;
+      this.pendingSnapshot?.progress.clear();
       setDownloadMessage(this.connectionStatus, "实时更新已断开，正在重连…");
       if (feed.readyState === EventSource.CLOSED) {
         this.reconnectTimer = setTimeout(() => {
@@ -187,7 +186,7 @@ customElements.define("tune-downloads", class extends HTMLElement {
   }
 
   scheduleRefresh() {
-    if (!this.category) return;
+    if (!this.active) return;
     if (this.pendingSnapshot) {
       this.refreshQueued = true;
       return;
@@ -200,7 +199,7 @@ customElements.define("tune-downloads", class extends HTMLElement {
   }
 
   async load({ append = false, manual = false } = {}) {
-    if (!this.category) return;
+    if (!this.active) return;
     if (this.pendingSnapshot) {
       if (!append) this.refreshQueued = true;
       return;
@@ -208,10 +207,10 @@ customElements.define("tune-downloads", class extends HTMLElement {
     if (append && (!this.cursor || this.rows.size >= maxItems)) return;
     clearTimeout(this.refreshTimer);
     this.refreshTimer = null;
-    const request = new AbortController();
+    const request = { controller: new AbortController(), progress: new Map() };
     this.pendingSnapshot = request;
     const limit = append ? Math.min(pageSize, maxItems - this.rows.size) : Math.max(pageSize, this.rows.size);
-    const query = new URLSearchParams({ category: this.category, limit: String(limit) });
+    const query = new URLSearchParams({ category: "queue", limit: String(limit) });
     if (append) {
       this.moreButton.disabled = true;
       this.moreButton.textContent = "正在加载…";
@@ -225,10 +224,10 @@ customElements.define("tune-downloads", class extends HTMLElement {
     if (append || manual || !this.rows.size) this.list.setAttribute("aria-busy", "true");
 
     try {
-      const response = await downloadRequest(`/api/downloads?${query}`, { signal: request.signal });
+      const response = await downloadRequest(`/api/downloads?${query}`, { signal: request.controller.signal });
       const snapshot = await response.json();
       if (this.pendingSnapshot !== request) return;
-      this.applySnapshot(snapshot, append);
+      this.applySnapshot(snapshot, append, request.progress);
       if (!append) setDownloadMessage(this.refreshError, "");
       if (append || manual) this.moreFailed = false;
     } catch (error) {
@@ -251,9 +250,8 @@ customElements.define("tune-downloads", class extends HTMLElement {
     }
   }
 
-  applySnapshot(snapshot, append) {
+  applySnapshot(snapshot, append, progress) {
     this.cursor = snapshot.next_cursor;
-    setDownloadMessage(this.count, snapshot.attention_count > 99 ? "99+" : String(snapshot.attention_count || ""));
     if (!append) {
       const visibleIds = new Set(snapshot.tasks.map(task => task.id));
       for (const [id, row] of this.rows) {
@@ -272,11 +270,12 @@ customElements.define("tune-downloads", class extends HTMLElement {
       } else if (append) {
         continue;
       }
+      mergeDownloadProgress(task, progress.get(task.id));
       this.updateRow(row, task);
       if (row.node !== nextNode) this.list.insertBefore(row.node, nextNode);
       nextNode = row.node.nextElementSibling;
     }
-    setDownloadMessage(this.listStatus, this.rows.size ? "" : downloadTabs.get(this.category));
+    setDownloadMessage(this.listStatus, this.rows.size ? "" : "暂无下载任务");
   }
 
   syncPagination() {
@@ -296,9 +295,12 @@ customElements.define("tune-downloads", class extends HTMLElement {
     const cover = find("[data-cover]");
     cover.referrerPolicy = "no-referrer";
     cover.addEventListener("error", () => { cover.hidden = true; });
+    const actions = find("[data-actions]");
+    actions.id = `download-actions-${id}`;
+    find("[data-actions-trigger]").setAttribute("popovertarget", actions.id);
     return {
       node, cover, title: find("h2"), status: find("[data-status]"), artists: find("[data-artists]"),
-      details: find("[data-details]"), menu: find("[data-actions-menu]"), actions: find("[data-actions]"),
+      details: find("[data-details]"), menu: find("[data-actions-menu]"), actions,
       progressContainer: find("[data-progress-container]"), progress: find("progress"),
       bytes: find("[data-bytes]"), percent: find("[data-percent]"), error: find("[data-error]"),
     };
@@ -328,6 +330,12 @@ customElements.define("tune-downloads", class extends HTMLElement {
     setDownloadMessage(row.error, task.error_message || "");
     if (task.status === "failed") row.error.setAttribute("role", "alert");
     else row.error.removeAttribute("role");
+    this.updateProgress(row);
+    this.updateActions(row);
+  }
+
+  updateProgress(row) {
+    const { task } = row;
     row.progressContainer.hidden = task.status !== "downloading";
     if (task.status === "downloading") {
       const total = task.total_bytes;
@@ -342,25 +350,19 @@ customElements.define("tune-downloads", class extends HTMLElement {
       const bytes = downloadBytes(task.downloaded_bytes);
       setDownloadText(row.bytes, total > 0 ? `${bytes} / ${downloadBytes(total)}` : bytes);
     }
-    this.updateActions(row);
   }
 
   updateActions(row) {
     const { actions, reuse_audio: reuseAudio, id } = row.task;
-    const key = `${actions.join(",")}:${reuseAudio}`;
-    if (row.actionsKey !== key) {
-      row.actionsKey = key;
-      row.menu.hidden = !actions.length;
-      row.actions.replaceChildren(...actions.map(action => {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.dataset.downloadAction = action;
-        button.className = "w-full whitespace-nowrap rounded-md border border-input px-2.5 py-1 text-left text-xs hover:bg-accent disabled:opacity-50";
-        button.textContent = action === "retry" && reuseAudio ? "重试处理" : downloadActions[action];
-        return button;
-      }));
+    row.menu.hidden = actions.length === 0;
+    if (row.menu.hidden && row.actions.matches(":popover-open")) row.actions.hidePopover();
+    const pending = this.pending.has(id);
+    for (const button of row.actions.children) {
+      const action = button.dataset.downloadAction;
+      button.hidden = !actions.includes(action);
+      button.disabled = pending;
+      if (action === "retry") setDownloadText(button, reuseAudio ? "重试处理" : "重新下载");
     }
-    for (const button of row.actions.children) button.disabled = this.pending.has(id);
   }
 
   onAction(event) {
@@ -370,7 +372,7 @@ customElements.define("tune-downloads", class extends HTMLElement {
     const row = this.rows.get(id);
     const action = button.dataset.downloadAction;
     if (!row || this.pending.has(id)) return;
-    row.menu.open = false;
+    row.actions.hidePopover();
     const confirmation = downloadConfirmations[action];
     if (!confirmation) {
       this.runAction(row, action);
@@ -379,14 +381,14 @@ customElements.define("tune-downloads", class extends HTMLElement {
     this.confirmSelection = { id, row, action };
     this.dialog.querySelector("h2").textContent = confirmation[0];
     this.dialog.querySelector("p").textContent = confirmation[1];
-    this.dialog.querySelector("[data-confirm-action]").textContent = downloadActions[action];
+    this.dialog.querySelector("[data-confirm-action]").textContent = button.textContent;
     this.dialog.returnValue = "";
     this.dialog.showModal();
   }
 
   async runAction(row, action) {
     const { id, actions } = row.task;
-    if (!this.category || this.pending.has(id) || !actions.includes(action)) return;
+    if (!this.active || this.pending.has(id) || !actions.includes(action)) return;
     this.pending.add(id);
     this.updateActions(row);
     setDownloadMessage(this.feedback, "");
@@ -398,7 +400,7 @@ customElements.define("tune-downloads", class extends HTMLElement {
         signal: this.lifecycle.signal,
       });
     } catch (error) {
-      if (this.category) setDownloadMessage(this.feedback, error.message);
+      if (this.active) setDownloadMessage(this.feedback, error.message);
     } finally {
       this.pending.delete(id);
       const current = this.rows.get(id);

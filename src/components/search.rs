@@ -1,6 +1,7 @@
 mod track;
 
 use crate::{
+    app::state,
     components::{
         pagination::{MAX_ITEMS, MAX_PAGES, PAGE_SIZE, pagination_trigger, visible_items},
         shared::{empty_state, end_of_list, error_card, page_error},
@@ -10,7 +11,6 @@ use crate::{
         error::ServiceError,
         music::{MusicResult, SearchRequest, Track},
     },
-    web::state,
 };
 use std::collections::HashSet;
 use topcoat::{

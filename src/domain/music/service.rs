@@ -5,7 +5,7 @@ use garde::Validate;
 
 use crate::{
     domain::error::{DownloadError, ServiceError},
-    domain::music::provider::PREVIEW_QUALITY_ID,
+    domain::music::provider::ResolvePurpose,
     domain::net::validate_public_url,
 };
 
@@ -53,7 +53,7 @@ impl Service {
     ) -> Result<reqwest::Response, ServiceError> {
         let resource = self
             .provider(provider)?
-            .resolve(track_id, PREVIEW_QUALITY_ID)
+            .resolve(track_id, ResolvePurpose::Preview)
             .await?;
 
         // 资源链接来自 provider 或第三方解析服务，不做校验就请求会把这台机器变成
@@ -144,7 +144,11 @@ pub(crate) mod tests {
                 tracks,
             })
         }
-        async fn resolve(&self, _: &str, _: &str) -> Result<ResolvedResource, ProviderError> {
+        async fn resolve(
+            &self,
+            _: &str,
+            _: ResolvePurpose,
+        ) -> Result<ResolvedResource, ProviderError> {
             unreachable!()
         }
         async fn lyrics(&self, _: &str) -> Result<String, ProviderError> {
